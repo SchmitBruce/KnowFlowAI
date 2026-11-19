@@ -1,0 +1,227 @@
+# KnowFlow AI 技术架构
+
+> 文档状态: 执行中 | 最后更新: 2026-11-09 | 说明: 本文档区分“当前实现”“已验证结果”和“目标架构”
+
+当前实现只完成了部分 P0 工程治理；没有依赖安装、pytest、React build 或 Docker 运行记录的内容不得被视为已验证。
+
+## 1. 架构目标
+
+目标架构需要满足以下约束：
+
+- 文档处理可异步执行，不阻塞 API 主线程。
+- 检索结果可追溯到文档、页码和文本片段。
+- 会话与文档元数据可持久化，服务重启后仍可恢复。
+- 前端与后端独立部署，所有地址和密钥通过环境配置注入。
+- RAG 效果可评估，模型和向量库可替换。
+- 核心链路具备测试、日志、指标和故障降级能力。
+
+## 2. 当前实现架构
+
+```mermaid
+flowchart LR
+    U[Browser] --> R[React SPA]
+    R -->|Axios| A[FastAPI]
+    A --> C[Chat Router]
+    A --> D[Document Router]
+    C --> M[(In-memory Conversations)]
+    C --> G[RAG Service]
+    D --> P[Document Processor]
+    P --> E[Embedding Provider]
+    P --> V[(ChromaDB)]
+    G --> V
+    G --> L[Gemini / OpenAI]
+    P --> F[Local Uploads]
+    A --> CFG[Pydantic Settings]
+    A --> LOG[Request Context / Logs]
+```
+
+### 2.1 组件职责
+
+| 组件 | 当前职责 |
+|---|---|
+| React SPA | 上传文档、发送消息、展示对话、保存当前 conversation/document ID |
+| FastAPI | 暴露上传、聊天、会话与健康检查 API |
+| Document Processor | 文件保存、文本抽取、递归分块、向量生成与 Chroma 写入 |
+| RAG Service | 查询预处理、检索、上下文拼装、LLM 调用与回答返回 |
+| ChromaDB | 持久化文本块向量及文档元数据 |
+| Gemini/OpenAI | 回答生成；Sentence Transformers 提供本地 embedding 回退 |
+| In-memory conversations | 进程内保存聊天历史，重启即丢失 |
+| Pydantic Settings | 统一主机、端口、CORS、模型、存储、分块和检索参数 |
+| Request Context | 生成或透传 `X-Request-ID`，记录请求耗时和异常 |
+
+### 2.2 基线主要结构问题
+
+- DOC 扩展名被允许，但 `python-docx` 无法处理旧版 DOC。
+- 页码 metadata 使用启发式映射，且未参与检索过滤或引用输出。
+- 文档列表接口为占位实现，没有文档生命周期管理。
+- 会话仅保存在内存，前端也没有加载历史会话。
+- API 仍无认证和限流；MIME 校验与完整上传安全基线属于 P1-06。
+- 上传与索引仍同步执行，P1-05 完成前大文档会占用请求线程。
+- Chroma 距离度量和 embedding 模型版本尚未治理，属于 P1-07。
+- 当前只对文件名做 basename 归一化并使用 UUID 存储名；MIME 与内容检查仍待补齐。
+
+### 2.3 P0 工程治理实现状态（2026-11-19）
+
+| 能力 | 实现状态 | 验证状态 |
+|---|---|---|
+| 环境配置 | 已由 pydantic-settings 读取 `backend/.env` 或容器环境变量 | 配置单测通过；`python -m app.main` 实测应用 host、port、loop 配置 |
+| 日志与 request-id | 已替换核心链路 `print`，错误详情不回传客户端 | 实测响应带 `X-Request-ID`，访问日志含方法、路径、状态码与耗时 |
+| 向量库初始化 | 已改为懒初始化，导入应用不创建 Chroma | 健康检查在缺少 ChromaDB 时仍返回 200 |
+| 上传边界 | 已使用配置目录、UUID 存储名和大小限制 | 实测 `.txt` 上传返回 400 与可读提示；路由单测通过 |
+| 错误边界 | 聊天异常只返回通用文案 | 实测 500 响应体为 `Unable to process the chat request.`，堆栈仅写日志 |
+| 前端 API 地址 | 已改用 `REACT_APP_API_BASE_URL` 和同源相对路径 | 5 个配置单测通过，生产构建成功 |
+| Nginx / Compose | 已加入 `/api` 代理、根 `.env` 和健康检查依赖 | 仅静态检查，本机未安装 Docker |
+| 质量门禁命令 | 已添加 `scripts/check.ps1` 和 `scripts/check.sh` | 后端 Ruff、mypy、pytest 23 例与前端 ESLint、Jest、build 均实测通过 |
+| 本地开发体验 | 新增 `.vscode/` 共享配置：解释器、pytest 发现、任务与调试入口 | 任务与启动配置已按实际命令校验；调试会话未在 CI 中验证 |
+
+### 2.4 Windows 事件循环约束
+
+uvicorn 在 Windows 上默认使用 `ProactorEventLoop`。部分 Windows 主机的 Winsock 过滤驱动会让 IOCP `AcceptEx` 失败，表现为服务已监听但所有请求挂起，服务端日志出现 `Accept failed on a socket` 与 `WinError 10014`。
+
+本项目把事件循环工厂做成配置项 `UVICORN_LOOP`：默认 `auto` 保持 uvicorn 平台默认值；受影响主机设为 `asyncio:SelectorEventLoop`。该值由 `python -m app.main` 传给 uvicorn，Linux、macOS 与容器部署不受影响。
+
+## 3. 目标架构
+
+```mermaid
+flowchart TB
+    U[Browser] --> N[Nginx / TLS]
+    N --> FE[React SPA]
+    N -->|/api| API[FastAPI]
+    API --> AUTH[Auth & Rate Limit]
+    AUTH --> DOC[Document Service]
+    AUTH --> CHAT[Chat Service]
+    DOC --> Q[Task Queue]
+    Q --> WORK[Indexing Worker]
+    WORK --> PARSE[Parser Registry]
+    WORK --> EMB[Embedding Provider]
+    WORK --> VDB[(Vector DB)]
+    DOC --> DB[(PostgreSQL / SQLite)]
+    CHAT --> DB
+    CHAT --> RETRIEVE[Hybrid Retrieval + Rerank]
+    RETRIEVE --> VDB
+    CHAT --> LLM[LLM Provider Abstraction]
+    DOC --> OBJ[(Local / S3 Object Storage)]
+    API --> OBS[Logs / Metrics / Tracing]
+```
+
+### 3.1 分层设计
+
+| 层 | 职责 | 建议组件 |
+|---|---|---|
+| 接入层 | TLS、静态资源、API 代理 | Nginx / Caddy |
+| API 层 | 认证、限流、请求校验 | FastAPI、JWT、slowapi |
+| 应用层 | 文档、会话、问答编排 | Services / Use Cases |
+| 领域层 | 分块、检索、重排、引用、评估 | 独立接口与可替换实现 |
+| 任务层 | 解析、向量化、重建索引 | BackgroundTasks，后续 ARQ/Celery |
+| 存储层 | 关系数据、向量数据、对象数据 | SQLite/Postgres、Chroma/Qdrant、本地/S3 |
+| 外部服务 | 模型推理与 embedding | Gemini、OpenAI、本地模型 |
+| 可观测层 | 日志、指标、追踪 | structlog、Prometheus、OpenTelemetry |
+
+## 4. 核心数据模型
+
+目标关系模型：
+
+```text
+users(id, email, password_hash, role, created_at)
+documents(id, owner_id, filename, storage_key, size, page_count,
+          chunk_count, status, created_at, updated_at)
+conversations(id, owner_id, document_id, title, created_at, updated_at)
+messages(id, conversation_id, role, content, sources_json, created_at)
+jobs(id, document_id, type, status, progress, error, created_at, finished_at)
+```
+
+向量数据库中的每个 chunk 至少包含：
+
+```json
+{
+  "document_id": "uuid",
+  "owner_id": "uuid",
+  "chunk_index": 12,
+  "page_start": 4,
+  "page_end": 5,
+  "embedding_model": "text-embedding-3-small",
+  "content_hash": "sha256"
+}
+```
+
+## 5. 核心数据流
+
+### 5.1 文档上传与索引
+
+1. 前端请求上传，服务端校验认证、大小、MIME 和扩展名。
+2. 文件以 UUID 命名保存，元数据写入 `documents`，状态置为 `pending`。
+3. 创建 `jobs` 记录并投递后台任务。
+4. Worker 选择解析器，抽取页级文本并记录页跨度。
+5. 分块、去重、生成 embedding，写入向量库。
+6. 更新文档与任务状态；前端通过轮询或 SSE 获取进度。
+
+### 5.2 问答与引用
+
+1. 前端提交问题、conversation ID 和查询范围。
+2. Chat Service 校验文档权限并加载最近对话。
+3. Query Understanding 判断页码、摘要、测验或事实问题。
+4. 混合检索召回候选，reranker 重排并组装 token 预算内的上下文。
+5. LLM 根据结构化上下文生成带 `[n]` 标记的回答。
+6. 服务端返回文本与 `sources`，前端渲染可点击引用。
+
+## 6. 接口边界
+
+目标接口将逐步演进为：
+
+| 方法 | 路径 | 用途 |
+|---|---|---|
+| POST | `/api/auth/register` | 用户注册 |
+| POST | `/api/auth/login` | 获取 JWT |
+| POST | `/api/documents` | 上传文档并创建索引任务 |
+| GET | `/api/documents` | 文档列表 |
+| GET | `/api/documents/{id}` | 文档详情与状态 |
+| POST | `/api/documents/{id}/reindex` | 重建索引 |
+| DELETE | `/api/documents/{id}` | 删除文档及索引 |
+| POST | `/api/chat` | 发起问答 |
+| GET | `/api/chat/{conversation_id}` | 获取会话历史 |
+| GET | `/api/jobs/{id}` | 查询后台任务状态 |
+| GET | `/api/health` | 健康检查 |
+| GET | `/metrics` | Prometheus 指标 |
+
+接口变更必须同步更新本文档和 `CHANGELOG.md`。
+
+## 7. 部署架构
+
+### 开发环境
+
+- React development server。
+- FastAPI 单进程热重载。
+- SQLite、嵌入式 ChromaDB、本地文件存储。
+- 本地进程执行后台任务，便于调试。
+
+### 生产环境
+
+- Nginx 提供静态资源并代理 `/api`。
+- FastAPI 以无状态方式运行，可水平扩展。
+- PostgreSQL 保存业务数据，外部向量库保存索引。
+- 对象存储保存原始文件，任务队列执行解析和索引。
+- 日志、指标、追踪接入集中式平台。
+
+## 8. 关键架构决策与约束
+
+- 开发阶段允许 SQLite 和嵌入式 ChromaDB，但业务层不得依赖其专有实现细节。
+- LLM 与 embedding 必须通过提供方接口调用，禁止在业务代码中直接绑定模型名称。
+- 更换 embedding 模型必须记录版本并提供全量重建索引方案。
+- 页码引用必须以页级解析结果为准，不使用文本片段猜测。
+- 所有外部输入都必须经过认证、权限校验、大小限制和安全文件名处理。
+- 新增基础设施组件前先写 ADR，说明问题、替代方案、取舍和回退方案。
+
+## 9. 待补充的 ADR
+
+- ADR-001: 向量库选型与距离度量。
+- ADR-002: 混合检索与重排策略。
+- ADR-003: 流式回答协议。
+- ADR-004: 文档、会话和用户的数据模型。
+- ADR-005: 后台任务队列选型。
+- ADR-006: 对象存储与文档安全。
+
+## 10. 维护规则
+
+- 组件边界、数据模型、接口、部署拓扑发生变化时更新本文档。
+- “当前实现架构”描述代码现状，验证状态必须单独标注；规划内容放在“目标架构”。
+- 每次结构调整需同步更新 `DEVELOPMENT_PLAN.md` 和 `CHANGELOG.md`。
