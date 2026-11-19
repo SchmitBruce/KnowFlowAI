@@ -1,0 +1,115 @@
+from functools import lru_cache
+from pathlib import Path
+from typing import Literal
+
+from pydantic import Field, SecretStr, field_validator, model_validator
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+BACKEND_DIR = Path(__file__).resolve().parents[2]
+VALID_LOG_LEVELS = {"CRITICAL", "ERROR", "WARNING", "INFO", "DEBUG"}
+# Presets understood by uvicorn; anything else must be a "<module>:<attribute>"
+# import string pointing at a zero-argument event loop factory.
+VALID_UVICORN_LOOPS = {"auto", "none", "asyncio", "uvloop", "zuvloop"}
+
+
+class Settings(BaseSettings):
+    """Environment-backed application settings.
+
+    The backend .env file is resolved from this source file, not from the
+    process working directory. Container deployments inject values through
+    environment variables instead of baking secrets into the image.
+    """
+
+    model_config = SettingsConfigDict(
+        env_file=BACKEND_DIR / ".env",
+        env_file_encoding="utf-8",
+        case_sensitive=False,
+        extra="ignore",
+    )
+
+    app_name: str = "KnowFlow AI API"
+    app_version: str = "1.0.0"
+    environment: Literal["development", "test", "production"] = "development"
+    host: str = "127.0.0.1"
+    port: int = Field(default=8000, ge=1, le=65535)
+    log_level: str = "INFO"
+    # Windows hosts whose Winsock stack breaks IOCP AcceptEx (WinError 10014)
+    # need "asyncio:SelectorEventLoop" here; keep "auto" everywhere else.
+    uvicorn_loop: str = "auto"
+    uvicorn_reload: bool = False
+    cors_origins: str = "http://localhost:3000,http://127.0.0.1:3000"
+
+    google_api_key: SecretStr | None = None
+    openai_api_key: SecretStr | None = None
+
+    gemini_model: str = "gemini-2.0-flash"
+    openai_chat_model: str = "gpt-3.5-turbo"
+    openai_embedding_model: str = "text-embedding-3-small"
+    local_embedding_model: str = "all-MiniLM-L6-v2"
+
+    upload_dir: Path = BACKEND_DIR / "uploads"
+    chroma_dir: Path = BACKEND_DIR / "chroma_db"
+    chroma_collection: str = "documents"
+    fallback_embedding_dim: int = Field(default=384, gt=0)
+
+    chunk_size: int = Field(default=1000, gt=0)
+    chunk_overlap: int = Field(default=200, ge=0)
+    max_upload_size_mb: int = Field(default=50, gt=0)
+
+    retrieval_distance_threshold: float = Field(default=1.5, gt=0)
+    default_search_results: int = Field(default=8, gt=0)
+    question_search_results: int = Field(default=12, gt=0)
+    broad_search_results: int = Field(default=15, gt=0)
+    llm_temperature: float = Field(default=0.7, ge=0, le=2)
+
+    @field_validator("log_level")
+    @classmethod
+    def validate_log_level(cls, value: str) -> str:
+        normalized = value.strip().upper()
+        if normalized not in VALID_LOG_LEVELS:
+            raise ValueError(f"log_level must be one of {sorted(VALID_LOG_LEVELS)}")
+        return normalized
+
+    @field_validator("upload_dir", "chroma_dir")
+    @classmethod
+    def resolve_storage_path(cls, value: Path) -> Path:
+        if value.is_absolute():
+            return value
+        return (BACKEND_DIR / value).resolve()
+
+    @field_validator("uvicorn_loop")
+    @classmethod
+    def validate_uvicorn_loop(cls, value: str) -> str:
+        normalized = value.strip()
+        if normalized in VALID_UVICORN_LOOPS:
+            return normalized
+        module, _, attribute = normalized.partition(":")
+        if not module or not attribute or ":" in attribute:
+            raise ValueError(
+                "uvicorn_loop must be one of "
+                f"{sorted(VALID_UVICORN_LOOPS)} or a '<module>:<attribute>' import string"
+            )
+        return normalized
+
+    @model_validator(mode="after")
+    def validate_chunking(self) -> "Settings":
+        if self.chunk_overlap >= self.chunk_size:
+            raise ValueError("chunk_overlap must be smaller than chunk_size")
+        return self
+
+    @property
+    def cors_origin_list(self) -> list[str]:
+        return [origin.strip() for origin in self.cors_origins.split(",") if origin.strip()]
+
+    @property
+    def google_api_key_value(self) -> str | None:
+        return self.google_api_key.get_secret_value() if self.google_api_key else None
+
+    @property
+    def openai_api_key_value(self) -> str | None:
+        return self.openai_api_key.get_secret_value() if self.openai_api_key else None
+
+
+@lru_cache
+def get_settings() -> Settings:
+    return Settings()
