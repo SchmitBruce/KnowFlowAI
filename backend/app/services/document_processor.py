@@ -56,7 +56,12 @@ class DocumentProcessor:
                 raise RuntimeError(
                     "ChromaDB is not installed. Install the backend runtime dependencies."
                 )
-            self._client = chromadb.PersistentClient(path=str(self.settings.chroma_dir))
+            self._client = chromadb.PersistentClient(
+                path=str(self.settings.chroma_dir),
+                settings=chromadb.config.Settings(
+                    anonymized_telemetry=self.settings.chroma_anonymized_telemetry
+                ),
+            )
         return self._client
 
     @property

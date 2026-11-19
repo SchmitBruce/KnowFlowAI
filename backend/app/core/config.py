@@ -50,6 +50,9 @@ class Settings(BaseSettings):
     upload_dir: Path = BACKEND_DIR / "uploads"
     chroma_dir: Path = BACKEND_DIR / "chroma_db"
     chroma_collection: str = "documents"
+    # ChromaDB phones home to PostHog by default. Document contents are
+    # customer data, so telemetry stays off unless explicitly enabled.
+    chroma_anonymized_telemetry: bool = False
     fallback_embedding_dim: int = Field(default=384, gt=0)
 
     chunk_size: int = Field(default=1000, gt=0)
