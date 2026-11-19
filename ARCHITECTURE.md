@@ -73,12 +73,34 @@ flowchart LR
 | Nginx / Compose | 已加入 `/api` 代理、根 `.env` 和健康检查依赖 | 仅静态检查，本机未安装 Docker |
 | 质量门禁命令 | 已添加 `scripts/check.ps1` 和 `scripts/check.sh` | 后端 Ruff、mypy、pytest 23 例与前端 ESLint、Jest、build 均实测通过 |
 | 本地开发体验 | 新增 `.vscode/` 共享配置：解释器、pytest 发现、任务与调试入口 | 任务与启动配置已按实际命令校验；调试会话未在 CI 中验证 |
+| 向量库遥测 | ChromaDB 默认向 PostHog 上报使用事件，已改为配置项且默认关闭 | 实测关闭后不再出现遥测 ERROR 日志 |
+| 文档主链路 | 上传 → 解析 → 分块 → 入库 → 检索 → 回答 | 无 Key 离线场景实测通过；有 Key 场景缺密钥未验证 |
 
 ### 2.4 Windows 事件循环约束
 
 uvicorn 在 Windows 上默认使用 `ProactorEventLoop`。部分 Windows 主机的 Winsock 过滤驱动会让 IOCP `AcceptEx` 失败，表现为服务已监听但所有请求挂起，服务端日志出现 `Accept failed on a socket` 与 `WinError 10014`。
 
 本项目把事件循环工厂做成配置项 `UVICORN_LOOP`：默认 `auto` 保持 uvicorn 平台默认值；受影响主机设为 `asyncio:SelectorEventLoop`。该值由 `python -m app.main` 传给 uvicorn，Linux、macOS 与容器部署不受影响。
+
+### 2.5 主链路验证记录（2026-11-19）
+
+使用 `scripts/make_sample_docs.py` 生成两页 PDF 与一份 DOCX，清空 `backend/chroma_db` 与 `backend/uploads` 后从干净状态实测：
+
+| 环节 | 实测结果 |
+|---|---|
+| `GET /api/health` | 200，响应带 `X-Request-ID` |
+| PDF 上传 | 200，返回 `document_id`，约 800ms（含建库） |
+| DOCX 上传 | 200，返回 `document_id`，约 110ms |
+| `.txt` 上传 | 400，提示 `Unsupported file type. Allowed: .doc, .docx, .pdf` |
+| 离线问答 | 200，返回 `Offline Mode - Search Results:` 加实际检索片段 |
+| `document_id` 限定 | 只返回对应文档的片段 |
+| 向量库元数据 | chunk 带 `document_id`、`filename`、`chunk_index`、`page_number`、`upload_date` |
+| 异常边界 | 缺 ChromaDB 时聊天返回 500 且响应体为通用文案，完整堆栈仅写服务端日志 |
+
+两个已确认的限制：
+
+1. 未安装 `sentence-transformers` 时 embedding 回退为零向量，检索能跑通但没有语义排序，返回顺序实际是入库顺序。
+2. 跨页 PDF 如果文本不足一个 chunk，两页会合并为单条，`_page_number_for_chunk` 只返回首个片段所在页，因此 `page_number` 仍是启发式值，对应 P1-02。
 
 ## 3. 目标架构
 

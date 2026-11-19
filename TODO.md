@@ -8,23 +8,30 @@
 
 - [ ] 本机未安装 Docker：P0-06 的 `docker compose config`、`docker compose up --build`，以及 P0-05 的 Nginx `/api` 反向代理都无法验证。
 - [ ] 缺少可用的 Gemini/OpenAI Key：P0-08 的“有 Key 问答”验收无法执行。
-- [ ] `.git` 目录当前只读：仓库仍无任何 commit，无法建立基线提交和功能分支。
 
 ## P0 收尾
 
-- [ ] P0-08：准备可公开提交的样本文档（一份两页 PDF、一份 DOCX），验证上传、解析、页码 metadata、离线检索与错误路径。
-- [ ] P0-07：在完整运行时依赖环境中生成 Python 依赖锁文件；当前 `.venv` 只装了验证所需子集，直接 `pip freeze` 会得到误导性结果。
+- [ ] P0-08：拿到 Key 后补做有 Key 问答验收，覆盖引用内容、无效 Key 与模型超时三类路径。
+- [ ] P0-07：在完整运行时依赖环境中生成 Python 依赖锁文件。当前 `.venv` 未安装 `sentence-transformers`/torch，直接 `pip freeze` 会得到不完整的锁。
 - [ ] P0-05/P0-06：在具备 Docker 的环境验证启动链、健康检查依赖、数据卷与 `/api` 代理，然后回填状态。
-- [ ] 建立首次 Git 提交与 `codex/` 功能分支，把当前工作纳入版本控制。
+- [ ] 把当前改动提交到 `codex/` 功能分支并推送；仓库目前只有本地基线提交，还没有远端。
+
+## 已识别的技术债
+
+- [ ] `google.generativeai` 已停止维护，运行期持续输出 FutureWarning，需迁移到 `google.genai`（影响 `rag_service.py`）。
+- [ ] PyMuPDF 提示 `import fitz` 已废弃，应改为 `import pymupdf`（影响 `document_processor.py`）。
+- [ ] 实测确认跨页 PDF 的 chunk 只记录首页 `page_number`，即 P1-02；需要页跨度记录或按页强制切分。
+- [ ] 未安装本地 embedding 模型时回退为零向量，检索结果没有语义排序；需要明确“无 embedding 时拒绝检索”还是“降级为关键词检索”。
 
 ## 环境注意事项
 
 - 本机 uvicorn 默认的 ProactorEventLoop 无法 accept 连接（`WinError 10014`），`backend/.env` 已设置 `UVICORN_LOOP=asyncio:SelectorEventLoop`。换机器或部署到 Linux/容器时改回 `auto`。
-- 本机访问 `registry.npmjs.org` 极慢，`npm ci` 需加 `--registry=https://registry.npmmirror.com`，否则会在安装阶段长时间挂起。
-- `backend/.env` 与 `frontend/.env.development.local` 均被 gitignore，新环境需从对应 `.env.example` 复制。
+- 本机访问 `registry.npmjs.org` 极慢，`npm ci` 需加 `--registry=https://registry.npmmirror.com`，否则会在安装阶段长时间挂起；PyPI 同理可用 `mirrors.aliyun.com`。
+- `chromadb` 0.6.x 与 `posthog` 8.x 不兼容，requirements 已固定 `posthog>=2.4,<4`，升级 chromadb 时需重新确认。
+- `backend/.env`、`frontend/.env.development.local`、`backend/samples/` 均被 gitignore，新环境需从对应 `.env.example` 复制，并运行 `python scripts/make_sample_docs.py` 生成样本文档。
 
 ## Phase 1 入口条件
 
 - P0-05、P0-06 补齐 Docker 验证。
-- P0-08 主链路验证通过，健康检查、pytest 与前端 build 保持绿色。
+- P0-08 有 Key 问答验收通过，健康检查、`scripts/check.ps1` 与前端 build 保持绿色。
 - 先处理 P1-01/P1-02（解析器注册表与页码），再处理文档注册表和会话持久化。

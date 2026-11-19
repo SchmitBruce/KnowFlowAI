@@ -54,7 +54,7 @@
 
 | Phase | 目标 | 预计 | 状态 | 完成标准 |
 |---|---|---|---|---|
-| P0 | 仓库治理与可运行基线 | 0.5 周 | In Progress | 配置、日志、依赖和启动链路可复现 |
+| P0 | 仓库治理与可运行基线 | 0.5 周 | In Progress | 后端与前端门禁实测通过，主链路离线验证完成；仅剩 Docker 验证、有 Key 问答与 Python 锁文件 |
 | P1 | 正确性、安全与持久化 | 1 周 | Todo | 已知缺陷有回归测试，核心资源可管理 |
 | P2 | RAG 质量与评估 | 1-1.5 周 | Todo | 混合检索、引用、流式与评估基线完成 |
 | P3 | 前端产品化 | 1 周 | Todo | 主链路 E2E 通过，核心交互可用 |
@@ -71,8 +71,8 @@
 | P0-04 | 统一日志并添加 request-id | P0 | Done | 实测响应带 `X-Request-ID`，访问日志含方法、路径、状态码和耗时，异常详情只进服务端日志 |
 | P0-05 | 外置前端 API 地址并配置 nginx `/api` 代理 | P0 | In Progress | 前端配置单测与生产构建通过；Nginx 代理仍缺 Docker 验证 |
 | P0-06 | 修复 Docker Compose 环境变量与启动链路 | P0 | Blocked | 根 `.env`、健康检查和启动脚本已对齐；本机未安装 Docker |
-| P0-07 | 建立依赖锁、lint 与基础检查命令 | P0 | In Progress | Ruff、mypy、pytest、ESLint、Jest、build 全部实测通过；Python 锁文件仍缺 |
-| P0-08 | 导入样本文档并验证上传、问答主链路 | P0 | Todo | 结果、错误和日志可复现 |
+| P0-07 | 建立依赖锁、lint 与基础检查命令 | P0 | In Progress | `scripts/check.ps1` 实测退出码 0（Ruff + mypy + pytest 27 + ESLint + Jest 5 + build）；Python 锁文件仍缺 |
+| P0-08 | 导入样本文档并验证上传、问答主链路 | P0 | In Progress | 无 Key 离线路径已实测复现（上传、解析、入库、检索、错误边界、日志）；有 Key 问答缺密钥，未执行 |
 
 ## 5. Phase 1 任务
 

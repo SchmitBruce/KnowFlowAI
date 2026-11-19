@@ -147,6 +147,7 @@ The backend uses `pydantic-settings`. Local development reads `backend/.env`; Do
 | `UPLOAD_DIR` | Uploaded file directory | `backend/uploads` |
 | `CHROMA_DIR` | Chroma persistence directory | `backend/chroma_db` |
 | `MAX_UPLOAD_SIZE_MB` | Upload size cap | `50` |
+| `CHROMA_ANONYMIZED_TELEMETRY` | ChromaDB usage telemetry to PostHog | `false` |
 | `CHUNK_SIZE` / `CHUNK_OVERLAP` | Chunking parameters | `1000` / `200` |
 | `RETRIEVAL_DISTANCE_THRESHOLD` | Similarity acceptance threshold | `1.5` |
 | `DEFAULT_SEARCH_RESULTS` | General retrieval limit | `8` |
@@ -187,6 +188,20 @@ bash scripts/check.sh
 
 The gate runs Ruff, mypy, pytest, ESLint, React tests, and a production frontend build. Individual commands are available through `backend/requirements-dev.txt` and `frontend/package.json`.
 
+## Sample Documents
+
+Generate reproducible fixtures for the upload and retrieval path:
+
+```powershell
+.\.venv\Scripts\python.exe scripts\make_sample_docs.py
+```
+
+This writes a two-page PDF and a DOCX into `backend/samples/`, which is gitignored so binary fixtures stay out of the repository. Upload them through the UI or:
+
+```powershell
+curl.exe -X POST http://127.0.0.1:8000/api/documents/upload -F "file=@backend/samples/knowflow-policy.pdf"
+```
+
 ## Known Limitations
 
 - Upload and indexing run synchronously and can block a request for large files.
@@ -197,7 +212,9 @@ The gate runs Ruff, mypy, pytest, ESLint, React tests, and a production frontend
 - DOC support is declared but not reliable for legacy binary files.
 - The vector-store distance metric and embedding model version are not yet governed.
 - Docker Compose and the Nginx `/api` proxy remain unverified because Docker is not installed in the current environment.
-- Without `sentence-transformers` installed, embeddings fall back to zero-filled vectors, so retrieval exercises the pipeline but carries no semantic ranking.
+- Without `sentence-transformers` installed, embeddings fall back to zero-filled vectors, so retrieval exercises the pipeline but returns chunks in insertion order rather than by semantic rank.
+- A chunk that spans several PDF pages records only the first page number, so `page_number` metadata is heuristic. Tracked as `P1-02`.
+- `google.generativeai` is end-of-life and logs a FutureWarning at import; migrating to `google.genai` is tracked in `TODO.md`.
 - No Python dependency lock file yet; `requirements.txt` and `requirements-dev.txt` carry bounded version ranges only.
 
 ## Documentation
