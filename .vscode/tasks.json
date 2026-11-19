@@ -1,0 +1,165 @@
+{
+  "version": "2.0.0",
+  "tasks": [
+    {
+      "label": "backend: install (dev)",
+      "type": "process",
+      "command": "${config:python.defaultInterpreterPath}",
+      "args": ["-m", "pip", "install", "-r", "backend/requirements-dev.txt"],
+      "options": { "cwd": "${workspaceFolder}" },
+      "problemMatcher": [],
+      "detail": "Install backend runtime and quality dependencies into .venv."
+    },
+    {
+      "label": "backend: run (dev server)",
+      "type": "process",
+      "command": "${config:python.defaultInterpreterPath}",
+      "args": ["-m", "app.main"],
+      "options": {
+        "cwd": "${workspaceFolder}/backend",
+        "env": {
+          "PYTHONUTF8": "1",
+          "PYTHONIOENCODING": "utf-8",
+          "PYTHONPATH": "${workspaceFolder}/backend",
+          "UVICORN_RELOAD": "true"
+        }
+      },
+      "isBackground": true,
+      "problemMatcher": [],
+      "presentation": { "panel": "dedicated", "reveal": "always" },
+      "detail": "Start FastAPI with autoreload using host/port/loop from backend/.env."
+    },
+    {
+      "label": "backend: pytest",
+      "type": "process",
+      "command": "${config:python.defaultInterpreterPath}",
+      "args": ["-m", "pytest"],
+      "options": { "cwd": "${workspaceFolder}" },
+      "group": { "kind": "test", "isDefault": true },
+      "problemMatcher": [],
+      "detail": "Run the backend test suite."
+    },
+    {
+      "label": "backend: ruff",
+      "type": "process",
+      "command": "${config:python.defaultInterpreterPath}",
+      "args": ["-m", "ruff", "check", "backend"],
+      "options": { "cwd": "${workspaceFolder}" },
+      "problemMatcher": [],
+      "detail": "Lint backend with ruff."
+    },
+    {
+      "label": "backend: ruff --fix",
+      "type": "process",
+      "command": "${config:python.defaultInterpreterPath}",
+      "args": ["-m", "ruff", "check", "backend", "--fix"],
+      "options": { "cwd": "${workspaceFolder}" },
+      "problemMatcher": [],
+      "detail": "Apply ruff autofixes."
+    },
+    {
+      "label": "backend: mypy",
+      "type": "process",
+      "command": "${config:python.defaultInterpreterPath}",
+      "args": ["-m", "mypy", "backend/app"],
+      "options": { "cwd": "${workspaceFolder}" },
+      "problemMatcher": [],
+      "detail": "Type-check the backend application package."
+    },
+    {
+      "label": "frontend: install (npm ci)",
+      "type": "npm",
+      "script": "ci",
+      "path": "frontend/",
+      "problemMatcher": [],
+      "detail": "Install locked frontend dependencies."
+    },
+    {
+      "label": "frontend: start",
+      "type": "npm",
+      "script": "start",
+      "path": "frontend/",
+      "options": {
+        "env": {
+          "BROWSER": "none",
+          "REACT_APP_API_BASE_URL": "http://127.0.0.1:8000"
+        }
+      },
+      "isBackground": true,
+      "problemMatcher": {
+        "owner": "react",
+        "severity": "error",
+        "fileLocation": ["relative", "${workspaceFolder}/frontend"],
+        "pattern": {
+          "regexp": "^\\s*(?:Line\\s+\\d+:\\d+\\s*)?\\s*(error|warning)\\s+(.*?)(?:\\s+(.+))?$",
+          "severity": 1,
+          "message": 2,
+          "location": 3
+        },
+        "background": {
+          "activeOnStart": true,
+          "beginsPattern": "Starting the development server",
+          "endsPattern": "(?:Compiled successfully|webpack compiled|You can now view)"
+        }
+      },
+      "presentation": { "panel": "dedicated", "reveal": "always" },
+      "detail": "Start React dev server on http://localhost:3000."
+    },
+    {
+      "label": "frontend: lint",
+      "type": "npm",
+      "script": "lint",
+      "path": "frontend/",
+      "problemMatcher": ["$eslint-stylish"],
+      "detail": "Run ESLint over frontend/src."
+    },
+    {
+      "label": "frontend: test",
+      "type": "npm",
+      "script": "test",
+      "path": "frontend/",
+      "args": ["--", "--watchAll=false"],
+      "options": { "env": { "CI": "true" } },
+      "group": "test",
+      "problemMatcher": [],
+      "detail": "Run frontend unit tests once."
+    },
+    {
+      "label": "frontend: build",
+      "type": "npm",
+      "script": "build",
+      "path": "frontend/",
+      "problemMatcher": [],
+      "detail": "Produce the production frontend bundle."
+    },
+    {
+      "label": "check: backend",
+      "dependsOrder": "sequence",
+      "dependsOn": ["backend: ruff", "backend: mypy", "backend: pytest"],
+      "problemMatcher": [],
+      "detail": "Backend quality gate: ruff, mypy, pytest."
+    },
+    {
+      "label": "check: frontend",
+      "dependsOrder": "sequence",
+      "dependsOn": ["frontend: lint", "frontend: test", "frontend: build"],
+      "problemMatcher": [],
+      "detail": "Frontend quality gate: eslint, tests, build."
+    },
+    {
+      "label": "check: all",
+      "dependsOrder": "sequence",
+      "dependsOn": ["check: backend", "check: frontend"],
+      "problemMatcher": [],
+      "group": { "kind": "test", "isDefault": false },
+      "detail": "Full local quality gate, mirrors scripts/check.ps1."
+    },
+    {
+      "label": "env: bootstrap",
+      "dependsOrder": "sequence",
+      "dependsOn": ["backend: install (dev)", "frontend: install (npm ci)"],
+      "problemMatcher": [],
+      "detail": "Install backend and frontend dependencies."
+    }
+  ]
+}
