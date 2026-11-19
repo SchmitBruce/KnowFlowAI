@@ -28,3 +28,19 @@ check_untyped_defs = true
 disallow_untyped_defs = false
 ignore_missing_imports = true
 warn_unused_ignores = true
+
+# Third-party packages ship stubs that need Python 3.12+ syntax or are untyped.
+# The project still supports 3.11, so type-check our code and skip vendor stubs.
+[[tool.mypy.overrides]]
+module = [
+  "chromadb.*",
+  "docx.*",
+  "fitz.*",
+  "google.*",
+  "numpy.*",
+  "openai.*",
+  "PyPDF2.*",
+  "sentence_transformers.*",
+]
+ignore_missing_imports = true
+follow_imports = "skip"
