@@ -24,6 +24,9 @@
 - 2026-11-19: 新增 `.gitattributes`，统一仓库内换行符，保障 `.sh` 在 Windows 检出后仍可在容器内执行。
 - 2026-11-07: 新增二次开发详细方案 `REDEVELOPMENT_PLAN.md`。
 - 2026-11-07: 完成 `ai-document-chatbot-main` 的只读基线评估，识别架构、RAG、安全、部署和文档一致性问题。
+- 2026-11-22: [ADR-001] 新增 `docs/adr/ADR-001-vector-store-and-retrieval-stack.md`，记录向量库与检索栈选型：保留嵌入式 ChromaDB 并显式配置 cosine，业务层只依赖 `VectorStore`/`Retriever` 协议，不引入 LangChain 与 FAISS；含备选方案对比、复审触发条件与回退路径。
+- 2026-11-22: [PLAN] `DEVELOPMENT_PLAN.md` 新增 1.3 双模板融合方案与借鉴决策、1.4 ADR 交付清单、5.1 Phase 1 实现约定、6.1 引用与流式协议约定、20 新增依赖登记，并新增任务 P4-05（分级自评与上手文档）。
+- 2026-11-22: [PLAN] `ARCHITECTURE.md` 新增 3.2 双模板融合方案：11 项能力维度的来源对照、融合边界与融合后的后端模块划分。
 
 ### Changed
 
@@ -38,10 +41,16 @@
 - 2026-11-19: [P0-04] `app/main.py` 延迟导入 uvicorn，测试收集不再依赖 ASGI 服务器。
 - 2026-11-19: [P0-06] 后端镜像 CMD 改为 `python -m app.main`，使 HOST、PORT、LOG_LEVEL 和 UVICORN_LOOP 在容器内生效。
 - 2026-11-19: [P0-07] pyproject 补充 ruff `src` 与 isort first-party 配置，修正 `app` 包导入排序。
+- 2026-11-21: [P0-07] `.vscode/launch.json` 新增 `Frontend: Dev Server (npm)` 配置，`Full Stack: Backend + Frontend` 组合改为后端调试加 npm 开发服务器，不再附加浏览器，规避浏览器已在运行时 `无法附加到浏览器` 的启动失败；`Frontend: Edge` / `Frontend: Chrome` 保留为可选的浏览器调试配置。README 的 VS Code 表格同步更新。
 - 2026-11-19: [P0-05] 前端本地 API 地址从 `frontend/.env` 改为 `frontend/.env.development.local`，不再影响 Jest 与生产构建。
 - 2026-11-19: 更新 README（VS Code 运行方式、配置表、已知限制）、ARCHITECTURE、DEVELOPMENT_PLAN 和 TODO。
 - 2026-11-19: [P0-07] pyproject 为 numpy、chromadb、openai 等第三方包设置 mypy `follow_imports = "skip"`，项目仍按 Python 3.11 检查自身代码。
 - 2026-11-19: [P0-08] 安装 chromadb、pymupdf、python-docx、openai、google-generativeai 与 requests，文档主链路可本地运行。
+- 2026-11-22: [PLAN] `DEVELOPMENT_PLAN.md` 升级为 v1.2：P1-01 至 P1-06、P2-04、P2-06 的验收标准改为可检验的具体设计；进度快照回填 2026-11-19 的实测结果（容器部署改为 Blocked，新增“参考模板对照 Done”）；19 节改为 S1 至 S7 切片执行顺序。
+- 2026-11-22: [PLAN] 里程碑重新基线：P0 实测比原计划晚约一周，M0 至 M4 整体顺延 7 天（M0 2026-11-23、M1 2026-11-30、M2 2026-12-07、M3 2026-12-14、M4 2026-12-27），四周止损线移到 2026-12-21，不压缩测试与评估环节。
+- 2026-11-22: [PLAN] `ARCHITECTURE.md` 9 节由“待补充的 ADR”改为 ADR 索引表，ADR-001 标记为 Accepted。
+- 2026-11-22: [PLAN] `TODO.md` 重排为“现在就开始（S1 至 S7）+ 阻塞项挂起”，并调整 Phase 1 入口条件：Docker 与 Key 阻塞时采用“阻塞项挂起 + 主线继续”，M0 允许以书面豁免结项。
+- 2026-11-22: [PLAN] 完成 `pdf-chat-main` 模板只读架构分析（分析于 2026-11-21 完成），模板源码未进入仓库；借鉴项均映射到任务 ID，不采纳项及理由记录在 `DEVELOPMENT_PLAN.md` 1.3 与 ADR-001。
 
 ### Fixed
 

@@ -1,6 +1,6 @@
 # KnowFlow AI 技术架构
 
-> 文档状态: 执行中 | 最后更新: 2026-11-09 | 说明: 本文档区分“当前实现”“已验证结果”和“目标架构”
+> 文档状态: 执行中 | 最后更新: 2026-11-22 | 说明: 本文档区分“当前实现”“已验证结果”和“目标架构”
 
 当前实现只完成了部分 P0 工程治理；没有依赖安装、pytest、React build 或 Docker 运行记录的内容不得被视为已验证。
 
@@ -139,6 +139,45 @@ flowchart TB
 | 外部服务 | 模型推理与 embedding | Gemini、OpenAI、本地模型 |
 | 可观测层 | 日志、指标、追踪 | structlog、Prometheus、OpenTelemetry |
 
+### 3.2 双模板融合方案（2026-11-21）
+
+目标架构不是重写，而是把两个参考模板已验证的强项合并到一条实现主线：基线模板提供前端形态与向量检索栈，`pdf-chat-main` 提供持久化、页级引用与流式协议。两个模板均只读分析，源码不进入本仓库。
+
+| 能力维度 | 基线 `ai-document-chatbot-main` | 参考 `pdf-chat-main` | 融合后本项目做法 | 任务 |
+|---|---|---|---|---|
+| 前端形态 | React SPA + Axios，可组件化扩展 | Jinja2 SSR + 原生 JS，无构建链 | 保留 React SPA，借鉴其引用渲染与流式交互 | P3-01 至 P3-06 |
+| 向量检索 | 嵌入式 ChromaDB，metadata 原生过滤 | FAISS 单索引加召回后过滤 | 保留 Chroma，显式 cosine，业务层只依赖 `VectorStore` 与 `Retriever` 协议（ADR-001） | P1-07、P2-02 |
+| 分块策略 | 全文递归分块，页码靠片段猜测 | 按页分块，`page` 精确 | 采用按页分块，页码只来自解析结果，跨页写 `page_span` | P1-02 |
+| 关系数据 | 无，文档列表为占位接口 | SQLAlchemy 2.0 + SQLite 三表模型 | 采用三表模型并扩展 `jobs` 与 `users`；时间戳统一 `datetime.now(UTC)` | P1-03、P1-04 |
+| 文档生命周期 | 上传后不可管理 | 三态 status、`error_message`、级联删除 | 采纳，并把解析与索引移出请求线程 | P1-03、P1-05 |
+| 引用协议 | `sources` 为字符串数组 | `SourceChunk` 结构化对象 | 采纳结构化对象，`[n]` 与数组下标对齐 | P2-04 |
+| 流式回答 | 无，一次性返回 | SSE `start`、`sources`、`token`、`error`、`close` | 采纳事件语义，用 Starlette `StreamingResponse` 自研，不引入 LangChain | P2-06 |
+| 上传安全 | 扩展名、大小与 UUID 存储名 | 追加 magic bytes 校验 | 四道校验：扩展名、MIME、magic bytes、大小 | P1-06 |
+| 文档摘要 | 无 | 结构化 json_schema 摘要 | 采纳结构化摘要写入 `documents.summary`，provider 走抽象层 | P1-03、P2-04 |
+| 依赖治理 | 版本区间约束 | 全量精确锁定 | 保留区间约束，并补生成锁文件 | P0-07 |
+| 项目文档 | 六份治理文档加 ADR | `INSTRUCTION.md` 与 `PROJECT_REVIEW.md` | 治理文档保留，追加零基础上手文档与分级自评报告 | P4-05 |
+
+融合边界，明确不合并的部分：
+
+- 不引入 LangChain、FAISS 与 LCEL 链式编排，理由见 [ADR-001](docs/adr/ADR-001-vector-store-and-retrieval-stack.md)。
+- 不采纳模板在请求线程内同步索引、`vs.docstore._dict` 私有属性判空、`allow_dangerous_deserialization` 加载 pickle。
+- 不采纳模板自评中已记录的安全缺陷：CORS `*` 叠加 credentials、无认证、未使用的 `SECRET_KEY`、`datetime.utcnow()`。
+- SSR 模板与其静态资源目录不合并进本仓库，React SPA 是唯一前端。
+
+融合后的后端模块边界（现有 `services/document_processor.py` 与 `services/rag_service.py` 将在 Phase 1 按此拆分）：
+
+```text
+backend/app/
+  core/        config, logging, middleware, security     # 基线已有，P1-06 扩展 security
+  db/          engine, session, models, migrations       # 源自 pdf-chat-main 数据模型
+  parsers/     base, pdf, docx, registry                 # 源自 pdf-chat-main 按页解析
+  chunking/    page_chunker                              # 源自 pdf-chat-main 分块策略
+  retrieval/   base, chroma_store, hybrid                # ADR-001 协议层与 Chroma 实现
+  services/    document_service, chat_service, job_service, summary_service
+  routers/     documents, chat, jobs, auth, health
+  streaming/   events, sse                               # 源自 pdf-chat-main 事件协议
+```
+
 ## 4. 核心数据模型
 
 目标关系模型：
@@ -233,14 +272,18 @@ jobs(id, document_id, type, status, progress, error, created_at, finished_at)
 - 所有外部输入都必须经过认证、权限校验、大小限制和安全文件名处理。
 - 新增基础设施组件前先写 ADR，说明问题、替代方案、取舍和回退方案。
 
-## 9. 待补充的 ADR
+## 9. ADR 索引
 
-- ADR-001: 向量库选型与距离度量。
-- ADR-002: 混合检索与重排策略。
-- ADR-003: 流式回答协议。
-- ADR-004: 文档、会话和用户的数据模型。
-- ADR-005: 后台任务队列选型。
-- ADR-006: 对象存储与文档安全。
+| ADR | 主题 | 状态 | 关联任务 |
+|---|---|---|---|
+| [ADR-001](docs/adr/ADR-001-vector-store-and-retrieval-stack.md) | 向量库与检索栈选型：Chroma + cosine，不引入 FAISS/LangChain | Accepted 2026-11-21 | P1-07、P2-02 |
+| ADR-002 | 混合检索与重排策略 | 待写 | P2-02、P2-03 |
+| ADR-003 | 流式回答协议 | 待写 | P2-06 |
+| ADR-004 | 文档、会话和用户的数据模型 | 待写 | P1-03、P1-04 |
+| ADR-005 | 后台任务队列选型 | 待写 | P1-05 |
+| ADR-006 | 对象存储与文档安全 | 待写 | P1-06、P4-01 |
+
+新增决策往后追加编号，不复用已废弃编号；完整交付计划见 `DEVELOPMENT_PLAN.md` 1.4。
 
 ## 10. 维护规则
 

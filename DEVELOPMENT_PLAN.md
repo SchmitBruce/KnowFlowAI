@@ -1,7 +1,7 @@
 # KnowFlow AI 开发计划与进度
 
-> 文档状态: 执行中 | 最后更新: 2026-11-09 | 当前阶段: Phase 0 项目治理与可运行基线
-> 计划版本: v1.1 | 执行周期: 6 周（单人全职） | 定位: 企业工程实践 + 求职作品集
+> 文档状态: 执行中 | 最后更新: 2026-11-22 | 当前阶段: Phase 0 收尾 + Phase 1 起步（切片 S1）
+> 计划版本: v1.2 | 执行周期: 6 周（单人全职，2026-11-21 重新基线） | 定位: 企业工程实践 + 求职作品集
 
 ## 1. 计划使用方式
 
@@ -36,6 +36,50 @@
 
 范围控制原则：如果时间不足，优先保证 Must 和至少一项 Should 完整闭环，不保留大量半成品功能。
 
+### 1.3 双模板融合方案与借鉴决策（2026-11-21）
+
+项目现有两份参考模板，均只做只读分析，模板源码不进入本仓库。融合思路是把两者已验证的强项合到一条实现主线，而不是选一个模板重写：基线提供 React SPA 与 Chroma 检索栈，`pdf-chat-main` 提供持久化数据模型、页级引用与流式协议。能力对照矩阵与融合后的模块边界见 `ARCHITECTURE.md` 3.2，本节只记录取舍与归属。
+
+| 模板 | 技术形态 | 对本项目的价值 |
+|---|---|---|
+| `ai-document-chatbot-main` | FastAPI + React SPA + ChromaDB + Gemini/OpenAI，已迁入本仓库作为基线 | 当前实现主线；结构问题清单见 `ARCHITECTURE.md` 2.2 |
+| `pdf-chat-main` | FastAPI + Jinja2 SSR + 原生 JS，SQLAlchemy/SQLite + FAISS + LangChain 0.3 LCEL，SSE 流式 | 提供持久化数据模型、页级分块、结构化引用与流式协议的成熟设计 |
+
+借鉴与不采纳的边界，每项都必须落到任务 ID，不做无归属的“参考”：
+
+| 模板设计 | 决策 | 落到任务 |
+|---|---|---|
+| 按页切分，chunk metadata 携带精确 `page` | 采纳 | P1-02 |
+| `documents` 表：三态 `status`、`error_message`、`page_count`、`chunk_count`、`summary`、级联删除 | 采纳数据模型，不采纳请求内同步索引 | P1-03 |
+| `conversations` + `chat_messages` 持久化，首条用户消息自动生成标题 | 采纳 | P1-04 |
+| 上传做 magic bytes（`%PDF-`）与扩展名双重校验 | 采纳，并扩展到 DOCX | P1-06 |
+| `SourceChunk`（document_id/name/page/chunk_index/text_snippet）结构化引用 | 采纳 | P2-04 |
+| SSE 事件序列 `start` / `sources` / `token` / `error` / `close` | 采纳协议语义，实现改用 Starlette `StreamingResponse` + 自有事件模型 | P2-06 |
+| `INSTRUCTION.md`（零基础上手）与 `PROJECT_REVIEW.md`（按严重度分级自评） | 采纳文档形态 | P4-05 |
+| FAISS 单索引 + LangChain LCEL 检索链 | 不采纳，理由见 [ADR-001](docs/adr/ADR-001-vector-store-and-retrieval-stack.md) | P1-07 |
+| 用 `vs.docstore._dict` 判断索引是否为空 | 不采纳，依赖第三方私有属性 | P1-07 |
+| 请求线程内同步完成解析与索引 | 不采纳，违反 `AGENTS.md` 4 的异步约束 | P1-05 |
+| `datetime.utcnow()`、CORS `*` 叠加 credentials、无认证、未使用的 SECRET_KEY | 不采纳，属于模板自评已记录的缺陷 | P1-06 |
+
+模板对照新增的任务：
+
+| ID | 任务 | 优先级 | 状态 | 验收标准 |
+|---|---|---|---|---|
+| P4-05 | 分级自评报告与零基础上手文档 | P1 | Todo | 缺陷按 Critical/Major/Minor 分级并关联修复任务 ID；新人只按文档即可从零启动项目 |
+
+### 1.4 ADR 交付清单
+
+| ADR | 主题 | 关联任务 | 状态 |
+|---|---|---|---|
+| [ADR-001](docs/adr/ADR-001-vector-store-and-retrieval-stack.md) | 向量库与检索栈选型：Chroma + cosine，不引入 FAISS/LangChain | P1-07、P2-02 | Accepted（2026-11-21） |
+| ADR-002 | 混合检索与重排策略 | P2-02、P2-03 | 待写，进入 P2 前完成 |
+| ADR-003 | 流式回答协议 | P2-06 | 待写，实现前完成 |
+| ADR-004 | 文档、会话与用户数据模型 | P1-03、P1-04 | 待写，S2 实现前完成 |
+| ADR-005 | 后台任务队列选型 | P1-05 | 待写，S5 实现前完成 |
+| ADR-006 | 对象存储与文档安全 | P1-06、P4-01 | 待写 |
+
+ADR 编号沿用 `ARCHITECTURE.md` 9 的预留顺序，新增决策往后追加编号，不复用已废弃编号。
+
 ## 2. 当前进度快照
 
 | 项目 | 状态 | 说明 |
@@ -44,11 +88,12 @@
 | 二次开发方案 | Done | `REDEVELOPMENT_PLAN.md` 已建立 |
 | 根目录项目文档 | Done | 六份治理文档已初始化 |
 | 源码迁入当前仓库 | Done | 后端、前端、截图和部署文件已迁入 |
-| 配置与日志治理 | In Progress | 代码与单测已落地，尚未安装依赖运行 |
-| 前端与反向代理 | In Progress | API 地址已外置，Nginx `/api` 已配置，未构建验证 |
-| 可运行基线 | In Progress | 静态编译通过；FastAPI 启动未验证 |
-| 自动化测试 | In Progress | pytest 与前端测试已编写；因依赖缺失未成功执行 |
-| 容器部署 | In Progress | Compose 已修复；当前机器无 Docker，未验证 |
+| 配置与日志治理 | Done | pydantic-settings 与 request-id 访问日志 2026-11-19 实测通过 |
+| 前端与反向代理 | In Progress | API 地址已外置，Jest 5 例与生产构建通过；Nginx `/api` 仍缺 Docker 验证 |
+| 可运行基线 | In Progress | 后端实测启动，离线主链路跑通；有 Key 问答缺密钥未验证 |
+| 自动化测试 | In Progress | 后端 pytest 27 例、前端 Jest 5 例实测通过；E2E 尚未建立 |
+| 容器部署 | Blocked | Compose 与启动链路已修复；本机未安装 Docker |
+| 参考模板对照 | Done | `pdf-chat-main` 只读分析完成，借鉴项已映射到任务 ID，见 1.3 与 ADR-001 |
 
 ## 3. 阶段路线图
 
@@ -78,14 +123,66 @@
 
 | ID | 任务 | 优先级 | 状态 | 验收标准 |
 |---|---|---|---|---|
-| P1-01 | 解析器注册表与文件校验 | P0 | Todo | PDF/DOCX 正确；DOC 策略明确；大小写兼容 |
-| P1-02 | 页级解析与 chunk 页跨度 | P0 | Todo | 检索结果可返回准确页码 |
-| P1-03 | 文档注册表与 list/delete/reindex | P0 | Todo | 文档生命周期完整，删除级联清理 |
-| P1-04 | 会话与消息持久化 | P0 | Todo | 重启后可恢复会话 |
-| P1-05 | 上传与索引任务异步化 | P0 | Todo | 大文档不阻塞 API，可查询进度 |
-| P1-06 | 认证、限流、MIME 与文件名安全 | P0 | Todo | 未授权返回 401，安全回归测试通过 |
+| P1-01 | 解析器注册表与文件校验 | P0 | Todo | `Parser` 协议 + 后缀注册表；PDF/DOCX 正确；`.doc` 明确拒绝；大小写兼容（见 5.1） |
+| P1-02 | 页级解析与 chunk 页跨度 | P0 | Todo | 按页切分且 chunk 不跨页；页码只来自解析结果；跨页缺陷有回归测试（见 5.1） |
+| P1-03 | 文档注册表与 list/delete/reindex | P0 | Todo | 文档表 + 三态 status + `error_message`；删除级联清理 DB、Chroma 与磁盘（见 5.1） |
+| P1-04 | 会话与消息持久化 | P0 | Todo | 会话与消息落库；重启后可恢复；首条消息自动生成标题（见 5.1） |
+| P1-05 | 上传与索引任务异步化 | P0 | Todo | 上传立即返回 job，后台解析入库；`/api/jobs/{id}` 可查进度（见 5.1） |
+| P1-06 | 认证、限流、MIME 与文件名安全 | P0 | Todo | 扩展名、MIME、magic bytes、大小四道校验；未授权 401；安全回归测试通过（见 5.1） |
 | P1-07 | Chroma 距离度量与模型版本治理 | P0 | Todo | cosine 显式配置，跨模型查询被阻止 |
 | P1-08 | 修复当前文档切换与会话历史串扰 | P1 | Todo | 新文档不会继承无关历史 |
+
+### 5.1 Phase 1 关键任务的实现约定
+
+以下约定来自基线缺陷复现（`ARCHITECTURE.md` 2.5）与 `pdf-chat-main` 模板对照，实现时按此验收，测试先行。
+
+**P1-01 解析器注册表与文件校验**
+
+- 抽出 `Parser` 协议：`supports(suffix)` 与 `parse(path) -> ParsedDocument`；`ParsedDocument` 含 `pages: list[PageText]`、`page_count`、`full_text`。
+- PDF 用 PyMuPDF 且改为 `import pymupdf`（`import fitz` 已废弃并告警）；DOCX 用 python-docx。
+- `.doc` 不再静默走 DOCX 解析，直接返回 415 与可读提示，或明确记录需外部转换器的降级路径。
+- 解析失败抛出具体异常类型，由路由映射为 4xx 或 5xx，禁止裸 `except`。
+- 测试覆盖：多页 PDF、DOCX、空文档、损坏文件、`.doc`、大写后缀 `.PDF`。
+
+**P1-02 页级解析与 chunk 页跨度**
+
+- 分块以页为单位：先按页切，再在页内递归切块，chunk 不跨页（模板 `chunk_document` 的做法）。
+- metadata 固定为 `document_id`、`filename`、`chunk_index`（文档内全局递增）、`page_number`（真实页码）、`upload_date`；需要跨页合并时额外写 `page_span`。
+- 删除 `_page_number_for_chunk` 的片段猜测逻辑，页码只来自解析结果。
+- 已复现缺陷必须转成回归测试：两页短文本 PDF 合并为单 chunk 时页码只记首页。
+- 验收：样本文档每个 chunk 的页码与人工核对一致；页码命中率进入 P2-05 指标口径。
+
+**P1-03 文档注册表与 list/delete/reindex**
+
+- 引入 SQLAlchemy 2.0 + SQLite（`backend/app/db/`），字段参考模板 `models.py`：`id`、`original_filename`、`stored_filename`、`file_path`、`file_size_bytes`、`page_count`、`chunk_count`、`status`、`error_message`、`summary`、`created_at`、`updated_at`。
+- `status` 三态 `processing`、`ready`、`failed`；失败必须写 `error_message`，不得只回 500。
+- 时间戳统一 `datetime.now(UTC)`，不使用模板的 `datetime.utcnow()`。
+- 接口对齐 `ARCHITECTURE.md` 6：`GET /api/documents`、`GET /api/documents/{id}`、`DELETE /api/documents/{id}`、`POST /api/documents/{id}/reindex`；现有 `GET /api/documents/list` 保留一个兼容期后删除。
+- 删除必须级联：DB 记录、Chroma 中该 `document_id` 的全部 chunk、磁盘文件；任一步失败需补偿并记日志。
+- 测试覆盖：列表排序与分页、删除级联、reindex 幂等、失败文档可见 `error_message`。
+
+**P1-04 会话与消息持久化**
+
+- 表：`conversations(id, document_id nullable, title, created_at, updated_at)`、`chat_messages(id, conversation_id, role, content, sources_json, created_at)`，级联删除。
+- 首条用户消息自动生成标题并截断到 60 字符，与模板一致；重命名放到 P3-04。
+- `sources_json` 存 P2-04 的结构化引用，P1 阶段允许为空数组。
+- 替换 `routers/chat.py` 的模块级 `conversations` 字典；检索上下文的最近 N 轮从 DB 读取，N 走配置。
+- 验收：重启后端后 `GET /api/chat/{conversation_id}` 仍返回完整历史。
+
+**P1-05 上传与索引任务异步化**
+
+- 上传接口只做落盘、写 `processing` 记录与入队，立即返回 `document_id` 与 `job_id`。
+- 首版用 FastAPI `BackgroundTasks` 或进程内线程池加 `jobs` 表；引入 Celery 或 RQ 前必须先写 ADR-005。
+- `GET /api/jobs/{id}` 返回 `queued`、`running`、`succeeded`、`failed` 与按已处理页数计算的进度。
+- 明确不采纳模板在请求内同步索引的做法。
+
+**P1-06 认证、限流、MIME 与文件名安全**
+
+- 上传四道校验：扩展名白名单、MIME 声明、magic bytes（PDF `%PDF-`，DOCX `PK\x03\x04`）、大小上限；不一致返回 400 或 415。
+- 存储名继续用 UUID，原始文件名只入库，不参与磁盘路径拼接。
+- JWT 认证加依赖注入式权限校验；`/api/health` 保持免认证；CORS 收敛为配置白名单，禁止 `*` 与 `allow_credentials=True` 并存。
+- 登录与上传分别限流；slowapi 与自实现令牌桶二选一，结论记入 CHANGELOG 与 20 节依赖登记。
+- 安全回归测试：路径穿越文件名、伪造扩展名、超大文件、越权访问他人文档、无效或过期令牌。
 
 ## 6. Phase 2 任务
 
@@ -94,10 +191,27 @@
 | P2-01 | 建立 golden set 与基线评估 | P0 | Todo | 输出 recall@k、MRR、忠实度基线 |
 | P2-02 | 混合检索和 RRF 融合 | P0 | Todo | 与向量基线相比有可量化提升 |
 | P2-03 | Cross-encoder 重排 | P1 | Todo | 报告重排前后指标和延迟 |
-| P2-04 | 结构化引用与上下文组装 | P0 | Todo | 回答引用可定位到文档页码和片段 |
+| P2-04 | 结构化引用与上下文组装 | P0 | Todo | `sources` 升级为结构化对象，`[n]` 标记与数组下标对齐（见 6.1） |
 | P2-05 | 查询理解与页码过滤 | P0 | Todo | 页码类问题命中率达到验收值 |
-| P2-06 | SSE 流式回答 | P1 | Todo | 首 token P95 小于 2 秒 |
+| P2-06 | SSE 流式回答 | P1 | Todo | `start`、`sources`、`token`、`error`、`close` 事件序列有单测；首 token P95 小于 2 秒（见 6.1） |
 | P2-07 | 评估进入 CI | P0 | Todo | 指标回退超过阈值时阻断合入 |
+
+### 6.1 P2-04 与 P2-06 的协议约定
+
+**P2-04 结构化引用**
+
+- `ChatResponse.sources` 从字符串数组升级为对象数组：`document_id`、`document_name`、`page`、`chunk_index`、`text_snippet`；截断长度走配置。
+- 回答正文用 `[n]` 标记，`n` 与 `sources` 下标一致；上下文拼装时在 prompt 中显式编号，禁止让模型自造编号。
+- 属于破坏性接口变更：与前端引用芯片（P3-02）同批发布，并在 CHANGELOG 标注 Breaking。
+- 测试覆盖：编号与 sources 对齐、无来源时返回空数组、页码缺失时为 `null` 而不是 `0`。
+
+**P2-06 SSE 流式回答**
+
+- 事件序列固定：`start`（含 conversation_id）、`sources`、多个 `token`、`close`；异常先发 `error` 再发 `close`。
+- 用 Starlette `StreamingResponse`（`media_type="text/event-stream"`）实现；事件体用 Pydantic 模型定义并单测序列化，不新增框架依赖。
+- 处理客户端断开与生成器资源释放；阻塞的模型调用放线程池，事件循环内不做同步 IO。
+- 指标口径沿用 17 节：首 token P95 小于 2 秒，完整回答 P95 小于 8 秒，由 P4-03 暴露。
+- 协议定稿前补 ADR-003。
 
 ## 7. Phase 3 任务
 
@@ -118,6 +232,7 @@
 | P4-02 | CI/CD 质量门禁 | P0 | Todo | lint、类型、测试、构建、镜像扫描全通过 |
 | P4-03 | Prometheus 指标与结构化日志 | P1 | Todo | 可查看请求、检索、模型 token 和耗时 |
 | P4-04 | 备份与恢复 runbook | P0 | Todo | 10 分钟内完成演练恢复 |
+| P4-05 | 分级自评报告与零基础上手文档 | P1 | Todo | 缺陷按 Critical/Major/Minor 分级并关联任务 ID；新人可按文档独立启动项目 |
 
 ## 9. Phase 5 候选
 
@@ -133,11 +248,13 @@
 
 | 里程碑 | 目标日期 | 状态 | 退出条件 |
 |---|---|---|---|
-| M0 可运行基线 | 2026-11-15 | In Progress | 依赖可安装、健康检查通过、主链路可验证 |
-| M1 可信文档问答 | 2026-11-22 | Todo | 页码、引用、安全、持久化完成 |
-| M2 RAG 效果达标 | 2026-11-29 | Todo | 评估报告达到目标且可重复 |
-| M3 产品化演示 | 2026-12-06 | Todo | 前端主流程和 E2E 通过 |
-| M4 可交付版本 | 2026-12-20 | Todo | CI/CD、监控、备份和发布文档完成 |
+| M0 可运行基线 | 2026-11-23 | In Progress | 依赖可安装、健康检查通过、主链路可验证；Docker 与有 Key 问答若仍受阻，需以书面豁免结项 |
+| M1 可信文档问答 | 2026-11-30 | Todo | 页码、文档生命周期、会话持久化与安全基线完成 |
+| M2 RAG 效果达标 | 2026-12-07 | Todo | 评估报告达到目标且可重复 |
+| M3 产品化演示 | 2026-12-14 | Todo | 前端主流程和 E2E 通过 |
+| M4 可交付版本 | 2026-12-27 | Todo | CI/CD、监控、备份和发布文档完成 |
+
+2026-11-21 重新基线说明：P0 实测完成时间比原计划晚约一周，Windows 事件循环、镜像源和依赖安装消耗了额外时间，因此 M0 至 M4 整体顺延 7 天，15.1 的四周止损线相应移到 2026-12-21。顺延不压缩测试与评估环节。
 
 ## 11. Definition of Done
 
@@ -257,10 +374,36 @@
 | 评估失真 | 指标很好但人工抽检差 | 保留 holdout 集，每周人工抽检 20 条回答 |
 | 求职包装滞后 | 功能完成但没有截图、数据和文档 | 每周五固定产出演示与指标，不把包装留到最后一周 |
 
-## 19. 首批执行顺序
+## 19. 下一步执行顺序（2026-11-21 重新基线）
 
-1. 完成 P0-01、P0-02，先让仓库、目录和协作文档稳定。
-2. 完成 P0-03 至 P0-07，建立可重复的开发与部署环境。
-3. 以一份真实 PDF 完成 P0-08 和 P1-01/P1-02，先打通页级引用。
-4. 建立 golden set，测出原始基线后再投入混合检索和重排。
-5. 每周五更新 CHANGELOG、指标和演示素材，确保项目始终可讲、可演示、可验证。
+P0 剩余两项（Docker 验证、有 Key 问答）被本机环境阻塞，不能因此停摆。采用“阻塞项挂起 + 主线继续”的方式推进：挂起项在 `TODO.md` 保留解除条件，主线按下列切片执行。
+
+| 切片 | 内容 | 任务 ID | 预计 | 退出条件 |
+|---|---|---|---|---|
+| S1 | 解析器注册表、页级分块与页码回归测试 | P1-01、P1-02 | 1 至 1.5 天 | 样本文档 chunk 页码人工核对一致，pytest 全绿 |
+| S2 | 文档注册表与生命周期接口 | P1-03、ADR-004 | 2 天 | list、get、delete、reindex 可用，删除级联有测试 |
+| S3 | 会话与消息持久化 | P1-04 | 1 天 | 重启后历史可恢复，标题自动生成 |
+| S4 | 上传安全与认证限流 | P1-06 | 1.5 天 | 安全回归测试通过，未授权返回 401 |
+| S5 | 索引异步化与任务查询 | P1-05、ADR-005 | 1.5 天 | 大文档上传不阻塞，`/api/jobs/{id}` 可查进度 |
+| S6 | Chroma 距离度量与模型版本治理 | P1-07，ADR-001 落地 | 0.5 天 | cosine 显式配置，跨模型查询被拒绝 |
+| S7 | golden set 与检索基线 | P2-01 | 1 天 | recall@5 与 MRR 基线写入 `docs/evaluation/` |
+
+执行纪律：
+
+1. 每个切片先写失败测试再改实现；一个切片一次提交，遵循 Conventional Commits。
+2. S1 至 S3 完成后立刻录一次演示（上传、管理、引用问答），不把演示留到最后一周。
+3. S2 起引入 SQLAlchemy，属于新增依赖，先登记到 20 节再安装。
+4. 环境阻塞解除后立即回填 P0-05、P0-06、P0-08，并更新里程碑状态。
+5. 每个切片收尾同步 `CHANGELOG.md`、`TODO.md` 与本文档状态；未满足验收标准不得标 `Done`。
+
+## 20. 新增依赖登记
+
+按 `AGENTS.md` 3 的要求，新增依赖先登记用途、替代方案与成本；未登记的依赖不得直接加入 `requirements.txt`。
+
+| 依赖 | 用途 | 替代方案 | 引入切片 | 成本与风险 |
+|---|---|---|---|---|
+| SQLAlchemy 2.x | 文档、会话与任务持久化 ORM | 原生 `sqlite3` 加手写 DAO | S2 | 生态成熟、体积可接受；迁移先用手写脚本，暂不引入 Alembic |
+| PyJWT | 认证令牌签发与校验 | `hashlib` 加自实现签名 | S4 | 轻量；密钥必须来自配置，禁止硬编码 |
+| slowapi（可选） | 接口限流 | 自实现令牌桶中间件 | S4 | 若自实现成本更低则不新增依赖，结论写入 CHANGELOG |
+
+明确不引入：LangChain 全家桶、FAISS、Celery 或 RQ（ADR-005 之前）、sse-starlette（P2-06 用 Starlette 原生能力）。
