@@ -115,7 +115,8 @@ Run and debug from the Run and Debug view:
 | `Backend: FastAPI` | Runs `python -m app.main` with `backend/.env`, so breakpoints work in routers and services |
 | `Backend: Pytest` | Debugs the backend suite |
 | `Backend: Current File` | Debugs the active Python file |
-| `Frontend: Edge` / `Frontend: Chrome` | Starts the dev server task and attaches the browser |
+| `Frontend: Dev Server (npm)` | Runs `npm run start` in a terminal without attaching a browser |
+| `Frontend: Edge` / `Frontend: Chrome` | Starts the dev server task and attaches the browser; close all running browser windows first |
 | `Full Stack: Backend + Frontend` | Launches both sides together |
 
 Tasks are available through `Terminal > Run Task`:

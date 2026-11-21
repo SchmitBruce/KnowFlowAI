@@ -38,6 +38,21 @@
       "justMyCode": true
     },
     {
+      "name": "Frontend: Dev Server (npm)",
+      "type": "node",
+      "request": "launch",
+      "runtimeExecutable": "npm",
+      "runtimeArgs": ["run", "start"],
+      "cwd": "${workspaceFolder}/frontend",
+      "env": {
+        "BROWSER": "none",
+        "REACT_APP_API_BASE_URL": "http://127.0.0.1:8000"
+      },
+      "autoAttachChildProcesses": false,
+      "skipFiles": ["**/node_modules/**"],
+      "console": "integratedTerminal"
+    },
+    {
       "name": "Frontend: Edge",
       "type": "msedge",
       "request": "launch",
@@ -58,16 +73,10 @@
   ],
   "compounds": [
     {
-      "name": "Full Stack: Backend + Frontend (Edge)",
-      "configurations": ["Backend: FastAPI", "Frontend: Edge"],
+      "name": "Full Stack: Backend + Frontend",
+      "configurations": ["Backend: FastAPI", "Frontend: Dev Server (npm)"],
       "stopAll": true,
       "presentation": { "order": 1 }
-    },
-    {
-      "name": "Full Stack: Backend + Frontend (Chrome)",
-      "configurations": ["Backend: FastAPI", "Frontend: Chrome"],
-      "stopAll": true,
-      "presentation": { "order": 2 }
     }
   ]
 }
