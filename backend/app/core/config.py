@@ -67,6 +67,7 @@ class Settings(BaseSettings):
     default_search_results: int = Field(default=8, gt=0)
     question_search_results: int = Field(default=12, gt=0)
     broad_search_results: int = Field(default=15, gt=0)
+    chat_history_limit: int = Field(default=20, ge=2, le=100)
     llm_temperature: float = Field(default=0.7, ge=0, le=2)
 
     @field_validator("log_level")

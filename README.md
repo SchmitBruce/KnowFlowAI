@@ -156,6 +156,7 @@ The backend uses `pydantic-settings`. Local development reads `backend/.env`; Do
 | `DEFAULT_SEARCH_RESULTS` | General retrieval limit | `8` |
 | `QUESTION_SEARCH_RESULTS` | Question retrieval limit | `12` |
 | `BROAD_SEARCH_RESULTS` | Summary and quiz retrieval limit | `15` |
+| `CHAT_HISTORY_LIMIT` | Maximum persisted messages loaded for chat context | `20` |
 
 `REACT_APP_API_BASE_URL` is optional. Leave it empty when the SPA and API share an origin through Nginx.
 
@@ -175,7 +176,8 @@ Do not commit `.env`, provider keys, uploads, Chroma data, or local model caches
 | `POST` | `/api/documents/{id}/reindex` | Rebuild vector chunks for an existing document |
 | `GET` | `/api/documents/list` | Deprecated compatibility alias for `GET /api/documents` |
 | `POST` | `/api/chat/` | Retrieve context and generate an answer |
-| `GET` | `/api/chat/conversation/{id}` | Return the in-memory conversation |
+| `GET` | `/api/chat/{id}` | Return a persisted conversation and ordered messages |
+| `GET` | `/api/chat/conversation/{id}` | Deprecated compatibility alias for conversation history |
 
 Supported upload suffixes are `.pdf` and `.docx`. Legacy `.doc` files return `415` and must be converted before upload.
 
@@ -212,7 +214,6 @@ curl.exe -X POST http://127.0.0.1:8000/api/documents/upload -F "file=@backend/sa
 ## Known Limitations
 
 - Upload and indexing run synchronously and can block a request for large files.
-- Conversations are stored in process memory and disappear after restart.
 - There is no authentication, authorization, or rate limiting yet.
 - The vector-store distance metric and embedding model version are not yet governed.
 - Docker Compose and the Nginx `/api` proxy remain unverified because Docker is not installed in the current environment.

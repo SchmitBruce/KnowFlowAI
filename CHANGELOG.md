@@ -35,6 +35,10 @@
 - 2026-11-22: [P1-03] 新增 `GET /api/documents`、`GET/DELETE /api/documents/{id}`、`POST /api/documents/{id}/reindex`；`GET /api/documents/list` 转为 deprecated 兼容别名。
 - 2026-11-22: [P1-03] 新增数据库与文档服务测试，覆盖上传注册、分页、删除级联、reindex 幂等、文件缺失、404、解析失败和意外索引异常。
 - 2026-11-22: [P1-03] `backend/.env.example`、根 `.env.example`、Dockerfile、Compose 和忽略规则加入 `DATABASE_PATH/DATABASE_URL` 与 `backend/data/` 持久化/隔离配置。
+- 2026-11-22: [P1-04] 新增 `Conversation` 与 `ChatMessage` ORM 模型、`ConversationService`、会话/消息级联关系，并在 SQLite 连接上启用 `PRAGMA foreign_keys=ON`。
+- 2026-11-22: [P1-04] 新增 `GET /api/chat/{conversation_id}`；旧 `GET /api/chat/conversation/{id}` 保留为 deprecated 兼容接口。
+- 2026-11-22: [P1-04] 新增 `CHAT_HISTORY_LIMIT` 配置，默认加载最近 20 条持久化消息用于问答上下文。
+- 2026-11-22: [P1-04] 新增会话服务与聊天路由测试，覆盖标题、消息顺序、重启恢复、404、跨文档切换、级联删除和 RAG 失败回滚。
 
 ### Changed
 
@@ -66,6 +70,8 @@
 - 2026-11-22: [P1-03] 文档列表改为数据库分页查询，`total` 表示全量记录数，支持 `page` 与 `page_size`，默认 `1/20`，最大页大小 `100`。
 - 2026-11-22: [P1-03] 后端配置新增 `DATABASE_PATH` 与可选 `DATABASE_URL`，默认数据库为 `backend/data/knowflow.db`。
 - 2026-11-22: [P1-03] README、架构、开发计划、TODO 与项目总览同步文档注册表和依赖配置变化。
+- 2026-11-22: [P1-04] `routers/chat.py` 删除模块级内存字典；首条消息创建数据库会话，问答成功后原子写入用户与助手消息。
+- 2026-11-22: [P1-04] 会话响应升级为 `id/document_id/title/messages/created_at/updated_at`，消息包含稳定 ID、来源与时间戳。
 
 ### Fixed
 
@@ -84,6 +90,9 @@
 - 2026-11-22: [P1-01] 修复上传失败日志使用 `extra={"filename": ...}` 与 `LogRecord.filename` 冲突导致的 `KeyError`，统一改为 `upload_filename`。
 - 2026-11-22: [P1-03] 修复上传或索引失败后只返回错误、数据库无记录的问题；失败记录保留 `failed` 状态与 `error_message`，磁盘半成品文件仍会清理。
 - 2026-11-22: [P1-03] 修复文档列表无法在服务重启后恢复的问题；文档元数据现持久化到 SQLite，Chroma 仍单独保存向量。
+- 2026-11-22: [P1-04] 修复聊天记录服务重启即丢失的问题；会话与消息现持久化到关系数据库。
+- 2026-11-22: [P1-04] 修复同一事务内用户/助手消息时间戳相同导致重载顺序不稳定的问题，助手消息使用微秒级后序时间。
+- 2026-11-22: [P1-04] 修复同一会话可在不同文档之间串用历史的问题；文档归属不一致返回 409，新会话在 RAG 失败时回滚。
 
 ### Removed
 
@@ -125,6 +134,9 @@
 - 2026-11-22: [P1-03] 后端门禁：`ruff check backend` 无告警，`mypy backend/app` 25 个文件无错，`pytest` 55 passed。
 - 2026-11-22: [P1-03] 分页回归测试先失败（响应缺少分页字段），实现后通过；3 条记录按 `page_size=2` 返回 2 + 1 条且 `total=3`。
 - 2026-11-22: [P1-03] `scripts/check.ps1` 完整执行退出码 0：Ruff 无告警、mypy 25 个文件无错、pytest 55 passed、ESLint 0 告警、Jest 5 passed、前端生产构建成功。
+- 2026-11-22: [P1-04] 后端门禁：Ruff 无告警、mypy 26 个文件无错、pytest 64 passed。
+- 2026-11-22: [P1-04] 路由测试先因内存会话和无历史接口失败；实现后通过，重建数据库连接仍可读取同一会话的两条消息。
+- 2026-11-22: [P1-04] `scripts/check.ps1` 完整执行退出码 0：Ruff 无告警、mypy 26 个文件无错、pytest 64 passed、ESLint 0 告警、Jest 5 passed、前端生产构建成功。
 
 ## 变更记录规则
 

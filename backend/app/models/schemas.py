@@ -21,6 +21,23 @@ class ChatResponse(BaseModel):
     sources: list[str] = Field(default_factory=list)
 
 
+class ChatMessageResponse(BaseModel):
+    id: str
+    role: Literal["user", "assistant"]
+    content: str
+    sources: list[str] = Field(default_factory=list)
+    created_at: datetime
+
+
+class ConversationResponse(BaseModel):
+    id: str
+    document_id: str | None = None
+    title: str
+    messages: list[ChatMessageResponse] = Field(default_factory=list)
+    created_at: datetime
+    updated_at: datetime
+
+
 class DocumentInfo(BaseModel):
     id: str
     filename: str

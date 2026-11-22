@@ -23,7 +23,8 @@ flowchart LR
     R -->|Axios| A[FastAPI]
     A --> C[Chat Router]
     A --> D[Document Router]
-    C --> M[(In-memory Conversations)]
+    C --> CS[Conversation Service]
+    CS --> DB[(SQLite / PostgreSQL)]
     C --> G[RAG Service]
     D --> DS[Document Service]
     DS --> DB[(SQLite / PostgreSQL)]
@@ -46,16 +47,15 @@ flowchart LR
 | Document Service | 文档注册表状态机、分页查询、删除级联与重建索引编排 |
 | Document Processor | 按页解析、分块、向量生成、Chroma 写入与删除 |
 | RAG Service | 查询预处理、检索、上下文拼装、LLM 调用与回答返回 |
+| Conversation Service | 会话标题、消息顺序、最近历史与事务提交 |
 | SQLite / PostgreSQL | 持久化文档元数据；开发期默认 `backend/data/knowflow.db` |
 | ChromaDB | 持久化文本块向量及文档元数据 |
 | Gemini/OpenAI | 回答生成；Sentence Transformers 提供本地 embedding 回退 |
-| In-memory conversations | 进程内保存聊天历史，重启即丢失 |
 | Pydantic Settings | 统一主机、端口、CORS、模型、存储、分块和检索参数 |
 | Request Context | 生成或透传 `X-Request-ID`，记录请求耗时和异常 |
 
 ### 2.2 基线主要结构问题
 
-- 会话仅保存在内存，前端也没有加载历史会话。
 - API 仍无认证和限流；MIME 校验与完整上传安全基线属于 P1-06。
 - 上传与索引仍同步执行，P1-05 完成前大文档会占用请求线程。
 - Chroma 距离度量和 embedding 模型版本尚未治理，属于 P1-07。
@@ -73,7 +73,6 @@ S2（2026-11-22）已新增文档注册表与生命周期接口，具体实现�
 
 - DOCX 的表格文本尚未提取，段落以外的内容会丢失（见 TODO 技术债）。
 - DOCX 没有分页信息，其 chunk metadata 不含 `page_number`，前端引用需显示为未知页码。
-- 会话仅保存在内存，前端也没有加载历史会话（P1-04）。
 - API 仍无认证和限流；MIME 校验与完整上传安全基线属于 P1-06。
 - 上传与索引仍同步执行，P1-05 完成前大文档会占用请求线程。
 - Chroma 距离度量和 embedding 模型版本尚未治理，属于 P1-07。
@@ -144,6 +143,17 @@ uvicorn 在 Windows 上默认使用 `ProactorEventLoop`。部分 Windows 主机�
 | 运行数据隔离 | `backend/data/` 同时加入 Git 与 Docker 忽略规则，容器使用持久卷 | Docker 运行仍未验证 |
 
 上传仍在请求内同步完成索引，异步任务切片的入口条件不变（P1-05）。
+
+### 2.8 会话与消息持久化（S3，2026-11-22）
+
+| 能力 | 实现 | 验证 |
+|---|---|---|
+| 会话模型 | `conversations` 关联可空 `document_id`，首条用户消息生成最长 60 字符标题 | 标题规范化与截断测试通过 |
+| 消息模型 | `chat_messages` 保存角色、正文、`sources_json` 与 UTC 时间 | 服务重启后恢复完整顺序 |
+| 历史读取 | `GET /api/chat/{id}`；旧 `/conversation/{id}` 保留并标记 deprecated | 正常与 404 均有测试 |
+| 上下文窗口 | `CHAT_HISTORY_LIMIT` 控制加载消息数，默认 20 | 最近历史截取测试通过 |
+| 一致性 | RAG 失败时回滚新会话；会话一旦绑定文档不可切换到另一文档 | 失败回滚与 409 测试通过 |
+| 级联删除 | 删除文档时通过 SQLite 外键与 ORM 关系清理会话和消息 | SQLite `PRAGMA foreign_keys=ON` 下测试通过 |
 
 ## 3. 目标架构
 
@@ -230,7 +240,7 @@ users(id, email, password_hash, role, created_at)
 documents(id, owner_id, filename, storage_key, size, page_count,
           chunk_count, status, created_at, updated_at)
 conversations(id, owner_id, document_id, title, created_at, updated_at)
-messages(id, conversation_id, role, content, sources_json, created_at)
+chat_messages(id, conversation_id, role, content, sources_json, created_at)
 jobs(id, document_id, type, status, progress, error, created_at, finished_at)
 ```
 
