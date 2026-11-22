@@ -1,24 +1,16 @@
 from __future__ import annotations
 
 import logging
-import re
 import uuid
 from datetime import UTC, datetime
 from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
+from app.chunking.page_chunker import chunk_pages
 from app.core.config import Settings, get_settings
-
-try:
-    import fitz  # PyMuPDF
-except ImportError:
-    fitz = None
-
-try:
-    import PyPDF2
-except ImportError:
-    PyPDF2 = None
+from app.parsers.base import NO_TEXT_MESSAGE, EmptyDocumentError
+from app.parsers.registry import ParserRegistry, get_parser_registry
 
 try:
     import chromadb
@@ -34,20 +26,27 @@ logger = logging.getLogger(__name__)
 
 
 class DocumentProcessor:
+    """Turn an uploaded file into searchable chunks and run vector queries.
+
+    Parsing lives in ``app.parsers`` and chunking in ``app.chunking`` so both
+    can be tested without ChromaDB or an embedding provider.
+    """
+
     def __init__(
         self,
         settings: Settings | None = None,
         client: Any | None = None,
         collection: Any | None = None,
+        registry: ParserRegistry | None = None,
     ) -> None:
         self.settings = settings or get_settings()
         self._client = client
         self._collection = collection
+        self._registry = registry
         self._openai_client: Any | None = None
         self._openai_initialized = False
         self._local_embedding_model: Any | None = None
         self._local_embedding_initialized = False
-        self._document_pages: dict[str, list[tuple[int, str]]] = {}
 
     @property
     def client(self) -> Any:
@@ -71,6 +70,12 @@ class DocumentProcessor:
                 name=self.settings.chroma_collection
             )
         return self._collection
+
+    @property
+    def parser_registry(self) -> ParserRegistry:
+        if self._registry is None:
+            self._registry = get_parser_registry()
+        return self._registry
 
     @property
     def openai_client(self) -> Any | None:
@@ -128,141 +133,20 @@ class DocumentProcessor:
 
         return [0.0] * self.settings.fallback_embedding_dim
 
-    def extract_text_from_pdf(self, file_path: Path) -> tuple[str, list[tuple[int, str]]]:
-        """Extract text and page-level segments from a PDF."""
-        full_text = ""
-        pages_data: list[tuple[int, str]] = []
-
-        if fitz is not None:
-            try:
-                with fitz.open(file_path) as document:
-                    for page_num, page in enumerate(document, start=1):
-                        page_text = page.get_text("text")
-                        if not page_text.strip():
-                            continue
-
-                        lines = page_text.split("\n")
-                        lines = [
-                            line
-                            for line in lines
-                            if not (line.strip().isdigit() and len(line.strip()) < 4)
-                        ]
-                        cleaned_page_text = "\n".join(lines)
-                        full_text += cleaned_page_text + "\n\n"
-                        pages_data.append((page_num, cleaned_page_text))
-                return full_text, pages_data
-            except Exception:
-                logger.exception(
-                    "PyMuPDF extraction failed; trying PyPDF2",
-                    extra={"path": str(file_path)},
-                )
-
-        if PyPDF2 is not None:
-            with file_path.open("rb") as file:
-                reader = PyPDF2.PdfReader(file)
-                for page_number, page in enumerate(reader.pages, start=1):
-                    page_text = page.extract_text() or ""
-                    full_text += page_text + "\n"
-                    pages_data.append((page_number, page_text))
-            return full_text, pages_data
-
-        raise RuntimeError("No PDF extraction library is available.")
-
-    def extract_text_from_docx(self, file_path: Path) -> str:
-        try:
-            import docx
-        except ImportError as exc:
-            raise RuntimeError("python-docx is required to process DOCX files.") from exc
-
-        document = docx.Document(file_path)
-        return "\n".join(paragraph.text for paragraph in document.paragraphs)
-
-    def recursive_chunk_text(
-        self,
-        text: str,
-        chunk_size: int | None = None,
-        overlap: int | None = None,
-    ) -> list[str]:
-        """Split text using paragraph, sentence, and hard-boundary fallbacks."""
-        effective_chunk_size = chunk_size or self.settings.chunk_size
-        effective_overlap = self.settings.chunk_overlap if overlap is None else overlap
-
-        if len(text) <= effective_chunk_size:
-            return [text]
-
-        parts = text.split("\n\n")
-        chunks: list[str] = []
-        current_chunk = ""
-
-        for part in parts:
-            if len(current_chunk) + len(part) + 2 > effective_chunk_size:
-                if current_chunk:
-                    chunks.append(current_chunk)
-                    overlap_text = (
-                        current_chunk[-effective_overlap:]
-                        if effective_overlap < len(current_chunk)
-                        else current_chunk
-                    )
-                    current_chunk = overlap_text + "\n\n" + part
-                else:
-                    current_chunk = part
-            elif current_chunk:
-                current_chunk += "\n\n" + part
-            else:
-                current_chunk = part
-
-            if len(current_chunk) > effective_chunk_size:
-                sentences = re.split(r"(?<=[.!?])\s+", current_chunk)
-                temp_chunk = ""
-                for sentence in sentences:
-                    if len(temp_chunk) + len(sentence) > effective_chunk_size:
-                        if temp_chunk:
-                            chunks.append(temp_chunk)
-                            temp_chunk = sentence
-                        else:
-                            chunks.append(sentence[:effective_chunk_size])
-                            temp_chunk = sentence[effective_chunk_size:]
-                    else:
-                        temp_chunk += " " + sentence
-                current_chunk = temp_chunk
-
-        if current_chunk:
-            chunks.append(current_chunk)
-
-        return chunks
-
-    def _page_number_for_chunk(
-        self,
-        chunk: str,
-        pages_data: list[tuple[int, str]] | None,
-    ) -> int:
-        page_number = 1
-        snippet = chunk[:50].strip()
-        if not pages_data or not snippet:
-            return page_number
-
-        for candidate_page, page_text in pages_data:
-            if snippet in page_text:
-                return candidate_page
-        return page_number
-
     def process_document(self, file_path: Path, filename: str) -> str:
+        """Parse, chunk and index one upload, returning its document id."""
+        parser = self.parser_registry.resolve(filename)
+        parsed = parser.parse(file_path)
+
+        chunks = chunk_pages(
+            parsed.pages,
+            chunk_size=self.settings.chunk_size,
+            chunk_overlap=self.settings.chunk_overlap,
+        )
+        if not chunks:
+            raise EmptyDocumentError(NO_TEXT_MESSAGE)
+
         document_id = str(uuid.uuid4())
-        pages_data: list[tuple[int, str]] | None = None
-        text = ""
-
-        suffix = Path(filename).suffix.lower()
-        if suffix == ".pdf":
-            text, pages_data = self.extract_text_from_pdf(file_path)
-        elif suffix in {".doc", ".docx"}:
-            text = self.extract_text_from_docx(file_path)
-            pages_data = [(1, text)]
-
-        if not text.strip():
-            raise ValueError("The uploaded document contains no extractable text.")
-
-        self._document_pages[document_id] = pages_data or []
-        chunks = self.recursive_chunk_text(text)
         upload_date = datetime.now(UTC).isoformat()
 
         embeddings: list[list[float]] = []
@@ -270,25 +154,37 @@ class DocumentProcessor:
         metadatas: list[dict[str, Any]] = []
         documents: list[str] = []
 
-        for index, chunk in enumerate(chunks):
-            embeddings.append(self.get_embedding(chunk))
-            ids.append(f"{document_id}_{index}")
-            metadatas.append(
-                {
-                    "document_id": document_id,
-                    "filename": filename,
-                    "chunk_index": index,
-                    "page_number": self._page_number_for_chunk(chunk, pages_data),
-                    "upload_date": upload_date,
-                }
-            )
-            documents.append(chunk)
+        for chunk in chunks:
+            metadata: dict[str, Any] = {
+                "document_id": document_id,
+                "filename": filename,
+                "chunk_index": chunk.chunk_index,
+                "upload_date": upload_date,
+            }
+            # Word documents carry no pagination. Omitting the key keeps a
+            # missing page distinguishable from a real page 1.
+            if chunk.page_number is not None:
+                metadata["page_number"] = chunk.page_number
+
+            embeddings.append(self.get_embedding(chunk.text))
+            ids.append(f"{document_id}_{chunk.chunk_index}")
+            metadatas.append(metadata)
+            documents.append(chunk.text)
 
         self.collection.add(
             embeddings=embeddings,
             ids=ids,
             metadatas=metadatas,
             documents=documents,
+        )
+        logger.info(
+            "document indexed",
+            extra={
+                "document_id": document_id,
+                "chunks": len(chunks),
+                "pages": parsed.page_count,
+                "page_numbers_known": parsed.has_page_numbers,
+            },
         )
         return document_id
 

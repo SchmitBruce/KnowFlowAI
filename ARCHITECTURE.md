@@ -51,10 +51,25 @@ flowchart LR
 
 ### 2.2 基线主要结构问题
 
-- DOC 扩展名被允许，但 `python-docx` 无法处理旧版 DOC。
-- 页码 metadata 使用启发式映射，且未参与检索过滤或引用输出。
 - 文档列表接口为占位实现，没有文档生命周期管理。
 - 会话仅保存在内存，前端也没有加载历史会话。
+- API 仍无认证和限流；MIME 校验与完整上传安全基线属于 P1-06。
+- 上传与索引仍同步执行，P1-05 完成前大文档会占用请求线程。
+- Chroma 距离度量和 embedding 模型版本尚未治理，属于 P1-07。
+- 当前只对文件名做 basename 归一化并使用 UUID 存储名；MIME 与内容检查仍待补齐。
+
+已由 S1（2026-11-22）修复：
+
+- 后缀与解析器解耦，`ParserRegistry` 按后缀路由，`.doc` 明确返回 415 而不是落入 DOCX 解析。
+- 分块按页进行，chunk 不跨页，`page_number` 只来自解析结果，不再用片段匹配猜测。
+- PDF 只保留 PyMuPDF 一个后端，`import fitz` 废弃告警消除，未安装的 PyPDF2 分支删除。
+
+仍待修复：
+
+- DOCX 的表格文本尚未提取，段落以外的内容会丢失（见 TODO 技术债）。
+- DOCX 没有分页信息，其 chunk metadata 不含 `page_number`，前端引用需显示为未知页码。
+- 文档列表接口为占位实现，没有文档生命周期管理（P1-03）。
+- 会话仅保存在内存，前端也没有加载历史会话（P1-04）。
 - API 仍无认证和限流；MIME 校验与完整上传安全基线属于 P1-06。
 - 上传与索引仍同步执行，P1-05 完成前大文档会占用请求线程。
 - Chroma 距离度量和 embedding 模型版本尚未治理，属于 P1-07。
@@ -101,6 +116,17 @@ uvicorn 在 Windows 上默认使用 `ProactorEventLoop`。部分 Windows 主机�
 
 1. 未安装 `sentence-transformers` 时 embedding 回退为零向量，检索能跑通但没有语义排序，返回顺序实际是入库顺序。
 2. 跨页 PDF 如果文本不足一个 chunk，两页会合并为单条，`_page_number_for_chunk` 只返回首个片段所在页，因此 `page_number` 仍是启发式值，对应 P1-02。
+
+### 2.6 解析与分块重构（S1，2026-11-22）
+
+| 能力 | 实现 | 验证 |
+|---|---|---|
+| 解析器注册表 | `app/parsers/`：`Parser` 协议、`PdfParser`、`DocxParser`、`ParserRegistry`，后缀大小写不敏感 | 解析器单测 9 例通过 |
+| 错误映射 | `.doc` 返回 415；未知后缀 400；损坏文件 422；无可提取文本 400 | 路由测试覆盖，并断言失败文件被删除 |
+| 页级分块 | `app/chunking/page_chunker.py`：先按页切，再页内递归切，chunk 不跨页 | 两页短文本回归测试证明不再合并 |
+| chunk metadata | `document_id`、`filename`、`chunk_index`（文档内全局递增）、`upload_date`；有真实页码时写 `page_number` | 处理器测试核对页码与下标 |
+| 文本清洗 | PDF 去掉页脚短页码行与每页尾部换行 | 解析器与处理器测试 |
+| 依赖收敛 | 移除未安装的 PyPDF2 分支，`pymupdf` 为唯一 PDF 后端 | ruff、mypy、pytest 全绿 |
 
 ## 3. 目标架构
 

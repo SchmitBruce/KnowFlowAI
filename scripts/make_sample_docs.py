@@ -59,12 +59,12 @@ DOCX_PARAGRAPHS = [
 
 
 def build_pdf(target: Path) -> Path:
-    import fitz  # PyMuPDF
+    import pymupdf
 
-    document = fitz.open()
+    document = pymupdf.open()
     for text in PDF_PAGES:
         page = document.new_page()
-        page.insert_textbox(fitz.Rect(72, 72, 540, 720), text, fontsize=11)
+        page.insert_textbox(pymupdf.Rect(72, 72, 540, 720), text, fontsize=11)
     document.save(target)
     document.close()
     return target

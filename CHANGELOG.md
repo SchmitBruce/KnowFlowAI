@@ -27,6 +27,9 @@
 - 2026-11-22: [ADR-001] 新增 `docs/adr/ADR-001-vector-store-and-retrieval-stack.md`，记录向量库与检索栈选型：保留嵌入式 ChromaDB 并显式配置 cosine，业务层只依赖 `VectorStore`/`Retriever` 协议，不引入 LangChain 与 FAISS；含备选方案对比、复审触发条件与回退路径。
 - 2026-11-22: [PLAN] `DEVELOPMENT_PLAN.md` 新增 1.3 双模板融合方案与借鉴决策、1.4 ADR 交付清单、5.1 Phase 1 实现约定、6.1 引用与流式协议约定、20 新增依赖登记，并新增任务 P4-05（分级自评与上手文档）。
 - 2026-11-22: [PLAN] `ARCHITECTURE.md` 新增 3.2 双模板融合方案：11 项能力维度的来源对照、融合边界与融合后的后端模块划分。
+- 2026-11-22: [P1-01] 新增 `backend/app/parsers/`：`Parser` 协议、`PageText`/`ParsedDocument`、`PdfParser`、`DocxParser`、`ParserRegistry`，以及 `UnsupportedDocumentError`/`LegacyFormatError`/`CorruptDocumentError`/`EmptyDocumentError` 四类可映射错误。
+- 2026-11-22: [P1-02] 新增 `backend/app/chunking/page_chunker.py`：按页切分，chunk 不跨页，`chunk_index` 文档内全局递增，页码直接继承解析结果。
+- 2026-11-22: [P1-01/P1-02] 新增 `backend/tests/conftest.py`（真实 PDF/DOCX 工厂）与 `test_parsers.py`、`test_page_chunking.py`；`test_document_processor.py` 增加页码与 DOCX 无页码的端到端断言。
 
 ### Changed
 
@@ -51,6 +54,9 @@
 - 2026-11-22: [PLAN] `ARCHITECTURE.md` 9 节由“待补充的 ADR”改为 ADR 索引表，ADR-001 标记为 Accepted。
 - 2026-11-22: [PLAN] `TODO.md` 重排为“现在就开始（S1 至 S7）+ 阻塞项挂起”，并调整 Phase 1 入口条件：Docker 与 Key 阻塞时采用“阻塞项挂起 + 主线继续”，M0 允许以书面豁免结项。
 - 2026-11-22: [PLAN] 完成 `pdf-chat-main` 模板只读架构分析（分析于 2026-11-21 完成），模板源码未进入仓库；借鉴项均映射到任务 ID，不采纳项及理由记录在 `DEVELOPMENT_PLAN.md` 1.3 与 ADR-001。
+- 2026-11-22: [P1-01] `DocumentProcessor.process_document` 改为“注册表解析 → 页级分块 → 向量写入”，删除 `extract_text_from_pdf`、`extract_text_from_docx`、`recursive_chunk_text` 与 `_page_number_for_chunk`。
+- 2026-11-22: [P1-01] 上传路由的扩展名白名单改为解析器注册表：`.doc` 返回 415 且不落盘，未知后缀返回 400，损坏文件 422，无文本 400，失败上传一律清理磁盘文件。
+- 2026-11-22: [P1-01] PDF 解析收敛为 PyMuPDF 单一后端（`import pymupdf`），删除未安装的 PyPDF2 分支；`scripts/make_sample_docs.py` 同步改用 `pymupdf`，pyproject 的 mypy 覆盖从 `fitz.*` 改为 `pymupdf.*`。
 
 ### Fixed
 
@@ -64,6 +70,9 @@
 - 2026-11-19: [P0-05] 修复前端配置单测受环境变量影响而不稳定，改为按用例重载模块并恢复 env。
 - 2026-11-19: [P0-07] 修复 mypy 因 numpy 存根使用 3.12+ `type` 语法而中断检查的问题。
 - 2026-11-19: [P0-08] 修复每次向量库操作都输出 `Failed to send telemetry event` 的 ERROR：chromadb 0.6.x 以位置参数调用 `posthog.capture`，posthog 8 已移除该签名，requirements 固定 `posthog>=2.4,<4`。
+- 2026-11-22: [P1-02] 修复两页短文本合并为单 chunk 后只记录首页页码的缺陷；chunk 现在严格归属单一页，页码由解析器提供。
+- 2026-11-22: [P1-02] PDF 每页尾部换行与页脚短页码行不再进入 chunk 文本，避免污染 embedding 与引用片段。
+- 2026-11-22: [P1-01] 修复上传失败日志使用 `extra={"filename": ...}` 与 `LogRecord.filename` 冲突导致的 `KeyError`，统一改为 `upload_filename`。
 
 ### Removed
 
@@ -98,6 +107,9 @@
 - 2026-11-19: 未安装 sentence-transformers/torch，embedding 为零向量回退，检索只验证链路不验证语义排序。
 - 2026-11-19: 无可用 Gemini/OpenAI Key，“有 Key 问答”验收未执行。
 - 2026-11-19: 建立三个基线提交（代码与配置、`.vscode`、治理文档），工作区干净。
+- 2026-11-22: [P1-01/P1-02] 后端门禁：`ruff check backend` 无告警，`mypy backend/app` 21 个文件无错，`pytest` 48 passed。
+- 2026-11-22: [P1-01/P1-02] `scripts/check.ps1` 完整执行退出码 0：后端 48 passed，ESLint 0 告警，Jest 5 passed，前端生产构建 Compiled successfully。
+- 2026-11-22: [P1-02] 回归测试证明两页短文本 PDF 不再合并：两个 chunk 分别为 page 1 与 page 2；长页拆分成多 chunk 时页码保持不变；DOCX chunk 不写 `page_number`。
 
 ## 变更记录规则
 

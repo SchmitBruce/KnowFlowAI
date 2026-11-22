@@ -35,11 +35,10 @@ warn_unused_ignores = true
 module = [
   "chromadb.*",
   "docx.*",
-  "fitz.*",
   "google.*",
   "numpy.*",
   "openai.*",
-  "PyPDF2.*",
+  "pymupdf.*",
   "sentence_transformers.*",
 ]
 ignore_missing_imports = true

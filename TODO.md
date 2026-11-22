@@ -4,10 +4,10 @@
 
 本文档只维护“现在可以执行的任务”。已完成事项和验证结果见 `CHANGELOG.md`，验收标准与切片顺序见开发计划 19 节。
 
-## 现在就开始（双模板融合主线）
+## 现在就开始（S1 已完成，从 S2 继续）
 
-- [ ] S1 / P1-01：抽出 `Parser` 协议与后缀注册表，PDF 改用 `import pymupdf`，`.doc` 明确拒绝；先写失败测试。
-- [ ] S1 / P1-02：分块改为按页切分（借鉴 `pdf-chat-main`），删除 `_page_number_for_chunk` 片段猜测；补“两页短文本 PDF 合并为单 chunk”的页码回归测试。
+S1（P1-01、P1-02）已于 2026-11-22 完成，验证记录见 `CHANGELOG.md`。当前可执行任务从 S2 开始。
+
 - [ ] S2 / P1-03：先写 ADR-004，再引入 SQLAlchemy 与 `documents` 表（三态 status、`error_message`、`page_count`、`chunk_count`），落地 list、get、delete、reindex 与级联删除。
 - [ ] S3 / P1-04：`conversations` 与 `chat_messages` 落库，替换 `routers/chat.py` 的内存字典，首条用户消息自动生成标题。
 - [ ] S4 / P1-06：上传四道校验（扩展名、MIME、magic bytes、大小）、JWT 认证、CORS 收敛与限流。
@@ -31,8 +31,8 @@
 ## 已识别的技术债
 
 - [ ] `google.generativeai` 已停止维护，运行期持续输出 FutureWarning，需迁移到 `google.genai`（影响 `rag_service.py`）。
-- [ ] PyMuPDF 提示 `import fitz` 已废弃，应改为 `import pymupdf`（并入 S1 / P1-01）。
-- [ ] 实测确认跨页 PDF 的 chunk 只记录首页 `page_number`（并入 S1 / P1-02）。
+- [ ] DOCX 仅提取段落文本，表格内容会丢失；需要在 `DocxParser` 中按正文顺序遍历段落与表格。
+- [ ] DOCX 没有分页信息，chunk metadata 不含 `page_number`；P2-04 出结构化引用时需要把缺失页码渲染为“未知”，不能显示为第 1 页。
 - [ ] 未安装本地 embedding 模型时回退为零向量，检索没有语义排序；按 ADR-001 第 4 节改为“拒绝索引”或“降级关键词检索”，二选一并入 S6。
 - [ ] `GET /api/documents/list` 是占位实现，S2 完成后进入兼容期并删除。
 - [ ] `services/document_processor.py` 与 `services/rag_service.py` 职责过重，按 `ARCHITECTURE.md` 3.2 的模块边界拆分。

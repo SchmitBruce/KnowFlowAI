@@ -6,12 +6,18 @@ from fastapi import APIRouter, File, HTTPException, UploadFile
 
 from app.core.config import Settings, get_settings
 from app.models.schemas import UploadResponse
+from app.parsers.base import (
+    CorruptDocumentError,
+    EmptyDocumentError,
+    LegacyFormatError,
+    UnsupportedDocumentError,
+)
+from app.parsers.registry import get_parser_registry
 from app.services.document_processor import get_document_processor
 
 router = APIRouter()
 logger = logging.getLogger(__name__)
 
-ALLOWED_EXTENSIONS = frozenset({".pdf", ".doc", ".docx"})
 UPLOAD_CHUNK_SIZE = 1024 * 1024
 UPLOAD_ERROR_DETAIL = "Unable to process the uploaded document."
 
@@ -25,6 +31,17 @@ def _safe_filename(filename: str | None) -> str:
     if not safe_name or safe_name in {".", ".."}:
         raise HTTPException(status_code=400, detail="Invalid filename.")
     return safe_name
+
+
+def _validate_upload_suffix(filename: str) -> None:
+    """Reject unsupported formats before anything is written to disk."""
+    registry = get_parser_registry()
+    try:
+        registry.resolve(filename)
+    except LegacyFormatError as exc:
+        raise HTTPException(status_code=415, detail=str(exc)) from None
+    except UnsupportedDocumentError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from None
 
 
 def _write_limited_upload(file: UploadFile, target: Path, max_bytes: int) -> None:
@@ -52,13 +69,8 @@ def upload_document(file: UploadFile = File(...)) -> UploadResponse:
     """Validate, persist, and synchronously index one uploaded document."""
     settings: Settings = get_settings()
     safe_filename = _safe_filename(file.filename)
+    _validate_upload_suffix(safe_filename)
     file_ext = Path(safe_filename).suffix.lower()
-    if file_ext not in ALLOWED_EXTENSIONS:
-        allowed = ", ".join(sorted(ALLOWED_EXTENSIONS))
-        raise HTTPException(
-            status_code=400,
-            detail=f"Unsupported file type. Allowed: {allowed}",
-        )
 
     settings.upload_dir.mkdir(parents=True, exist_ok=True)
     upload_path = settings.upload_dir / f"{uuid4().hex}{file_ext}"
@@ -73,11 +85,19 @@ def upload_document(file: UploadFile = File(...)) -> UploadResponse:
     except HTTPException:
         _remove_failed_upload(upload_path)
         raise
+    except CorruptDocumentError as exc:
+        _remove_failed_upload(upload_path)
+        logger.warning("upload rejected as corrupt", extra={"upload_filename": safe_filename})
+        raise HTTPException(status_code=422, detail=str(exc)) from None
+    except EmptyDocumentError as exc:
+        _remove_failed_upload(upload_path)
+        logger.warning("upload rejected as empty", extra={"upload_filename": safe_filename})
+        raise HTTPException(status_code=400, detail=str(exc)) from None
     except Exception:
         _remove_failed_upload(upload_path)
         logger.exception(
             "document processing failed",
-            extra={"filename": safe_filename, "path": str(upload_path)},
+            extra={"upload_filename": safe_filename, "path": str(upload_path)},
         )
         raise HTTPException(status_code=500, detail=UPLOAD_ERROR_DETAIL) from None
 
@@ -95,4 +115,3 @@ def list_documents() -> dict[str, object]:
         "documents": [],
         "message": "Document listing not fully implemented in MVP",
     }
-

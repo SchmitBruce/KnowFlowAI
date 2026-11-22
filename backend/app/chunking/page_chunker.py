@@ -1,0 +1,98 @@
+"""Page aware chunking.
+
+A chunk never crosses a page boundary: a citation that says "page 3" must not
+contain text from page 4. The baseline chunked the concatenated document and
+then guessed the page from a 50 character snippet, which produced wrong page
+numbers whenever two short pages merged into one chunk (ARCHITECTURE 2.5).
+Page scoped chunking follows the pdf-chat-main reference template, see
+DEVELOPMENT_PLAN 1.3.
+"""
+
+from __future__ import annotations
+
+import re
+from collections.abc import Iterable
+from dataclasses import dataclass
+
+from app.parsers.base import PageText
+
+SENTENCE_BOUNDARY = re.compile(r"(?<=[.!?])\s+")
+
+
+@dataclass(frozen=True)
+class Chunk:
+    """One embeddable unit of text plus where it came from."""
+
+    text: str
+    page_number: int | None
+    chunk_index: int
+
+
+def split_text(text: str, chunk_size: int, chunk_overlap: int) -> list[str]:
+    """Split one page at paragraph, then sentence, then hard boundaries."""
+    if len(text) <= chunk_size:
+        return [text]
+
+    parts = text.split("\n\n")
+    chunks: list[str] = []
+    current_chunk = ""
+
+    for part in parts:
+        if len(current_chunk) + len(part) + 2 > chunk_size:
+            if current_chunk:
+                chunks.append(current_chunk)
+                overlap_text = (
+                    current_chunk[-chunk_overlap:]
+                    if chunk_overlap < len(current_chunk)
+                    else current_chunk
+                )
+                current_chunk = overlap_text + "\n\n" + part
+            else:
+                current_chunk = part
+        elif current_chunk:
+            current_chunk += "\n\n" + part
+        else:
+            current_chunk = part
+
+        if len(current_chunk) > chunk_size:
+            sentences = SENTENCE_BOUNDARY.split(current_chunk)
+            temp_chunk = ""
+            for sentence in sentences:
+                if len(temp_chunk) + len(sentence) > chunk_size:
+                    if temp_chunk:
+                        chunks.append(temp_chunk)
+                        temp_chunk = sentence
+                    else:
+                        chunks.append(sentence[:chunk_size])
+                        temp_chunk = sentence[chunk_size:]
+                else:
+                    temp_chunk += " " + sentence
+            current_chunk = temp_chunk.strip()
+
+    if current_chunk:
+        chunks.append(current_chunk)
+    return chunks
+
+
+def chunk_pages(
+    pages: Iterable[PageText],
+    chunk_size: int,
+    chunk_overlap: int,
+) -> list[Chunk]:
+    """Chunk every page separately, numbering chunks across the document."""
+    chunks: list[Chunk] = []
+    for page in pages:
+        if not page.text or not page.text.strip():
+            continue
+
+        for text in split_text(page.text, chunk_size, chunk_overlap):
+            if not text.strip():
+                continue
+            chunks.append(
+                Chunk(
+                    text=text,
+                    page_number=page.page_number,
+                    chunk_index=len(chunks),
+                )
+            )
+    return chunks
