@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import logging
 import uuid
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from functools import lru_cache
 from pathlib import Path
@@ -23,6 +24,14 @@ except ImportError:
     OpenAI = None
 
 logger = logging.getLogger(__name__)
+
+@dataclass(frozen=True)
+class IndexResult:
+    """What an indexing run produced, persisted on the document registry."""
+
+    document_id: str
+    page_count: int
+    chunk_count: int
 
 
 class DocumentProcessor:
@@ -134,7 +143,16 @@ class DocumentProcessor:
         return [0.0] * self.settings.fallback_embedding_dim
 
     def process_document(self, file_path: Path, filename: str) -> str:
-        """Parse, chunk and index one upload, returning its document id."""
+        """Parse, chunk and index one upload, returning its new document id."""
+        return self.index_document(file_path, filename, str(uuid.uuid4())).document_id
+
+    def index_document(
+        self,
+        file_path: Path,
+        filename: str,
+        document_id: str,
+    ) -> IndexResult:
+        """Parse, chunk and index one upload under a caller supplied id."""
         parser = self.parser_registry.resolve(filename)
         parsed = parser.parse(file_path)
 
@@ -146,7 +164,6 @@ class DocumentProcessor:
         if not chunks:
             raise EmptyDocumentError(NO_TEXT_MESSAGE)
 
-        document_id = str(uuid.uuid4())
         upload_date = datetime.now(UTC).isoformat()
 
         embeddings: list[list[float]] = []
@@ -186,7 +203,15 @@ class DocumentProcessor:
                 "page_numbers_known": parsed.has_page_numbers,
             },
         )
-        return document_id
+        return IndexResult(
+            document_id=document_id,
+            page_count=parsed.page_count,
+            chunk_count=len(chunks),
+        )
+
+    def delete_document_chunks(self, document_id: str) -> None:
+        """Remove every vector chunk that belongs to one document."""
+        self.collection.delete(where={"document_id": document_id})
 
     def search_documents(
         self,

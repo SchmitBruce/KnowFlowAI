@@ -1,0 +1,70 @@
+"""SQLAlchemy engine, session factory and FastAPI dependency.
+
+Tables are created lazily on first use so tests can point the app at a
+temporary SQLite file without touching the developer database.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Iterator
+from functools import lru_cache
+from typing import Any
+
+from sqlalchemy import Engine, create_engine
+from sqlalchemy.orm import DeclarativeBase, Session, sessionmaker
+
+from app.core.config import get_settings
+
+
+class Base(DeclarativeBase):
+    """Declarative base for every ORM model."""
+
+
+def build_engine(url: str) -> Engine:
+    connect_args: dict[str, Any] = {}
+    if url.startswith("sqlite"):
+        connect_args["check_same_thread"] = False
+    return create_engine(url, connect_args=connect_args, future=True)
+
+
+class Database:
+    """Own one engine together with its session factory."""
+
+    def __init__(self, url: str) -> None:
+        self.url = url
+        self.engine = build_engine(url)
+        self.session_factory = sessionmaker(
+            bind=self.engine,
+            autoflush=False,
+            expire_on_commit=False,
+            class_=Session,
+        )
+
+    def create_all(self) -> None:
+        import app.db.models  # noqa: F401  # register models on Base.metadata
+
+        Base.metadata.create_all(self.engine)
+
+    def session(self) -> Session:
+        return self.session_factory()
+
+    def dispose(self) -> None:
+        self.engine.dispose()
+
+
+@lru_cache
+def get_database() -> Database:
+    settings = get_settings()
+    if settings.database_url is None:
+        settings.database_path.parent.mkdir(parents=True, exist_ok=True)
+    database = Database(settings.effective_database_url)
+    database.create_all()
+    return database
+
+
+def get_db() -> Iterator[Session]:
+    session = get_database().session()
+    try:
+        yield session
+    finally:
+        session.close()

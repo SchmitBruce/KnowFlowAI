@@ -1,14 +1,13 @@
 # TODO
 
-> 最后更新: 2026-11-22 | 当前阶段: Phase 0 收尾 + Phase 1 切片 S1 | 完整计划见 [DEVELOPMENT_PLAN.md](DEVELOPMENT_PLAN.md)
+> 最后更新: 2026-11-22 | 当前阶段: Phase 0 收尾 + Phase 1 切片 S3 | 完整计划见 [DEVELOPMENT_PLAN.md](DEVELOPMENT_PLAN.md)
 
 本文档只维护“现在可以执行的任务”。已完成事项和验证结果见 `CHANGELOG.md`，验收标准与切片顺序见开发计划 19 节。
 
-## 现在就开始（S1 已完成，从 S2 继续）
+## 现在就开始（S2 已完成，从 S3 继续）
 
-S1（P1-01、P1-02）已于 2026-11-22 完成，验证记录见 `CHANGELOG.md`。当前可执行任务从 S2 开始。
+S1（P1-01、P1-02）与 S2（P1-03）已于 2026-11-22 完成，验证记录见 `CHANGELOG.md`。当前可执行任务从 S3 开始。
 
-- [ ] S2 / P1-03：先写 ADR-004，再引入 SQLAlchemy 与 `documents` 表（三态 status、`error_message`、`page_count`、`chunk_count`），落地 list、get、delete、reindex 与级联删除。
 - [ ] S3 / P1-04：`conversations` 与 `chat_messages` 落库，替换 `routers/chat.py` 的内存字典，首条用户消息自动生成标题。
 - [ ] S4 / P1-06：上传四道校验（扩展名、MIME、magic bytes、大小）、JWT 认证、CORS 收敛与限流。
 - [ ] S5 / P1-05：先写 ADR-005，再把解析与索引移出请求线程，提供 `/api/jobs/{id}` 进度查询。
@@ -34,7 +33,7 @@ S1（P1-01、P1-02）已于 2026-11-22 完成，验证记录见 `CHANGELOG.md`�
 - [ ] DOCX 仅提取段落文本，表格内容会丢失；需要在 `DocxParser` 中按正文顺序遍历段落与表格。
 - [ ] DOCX 没有分页信息，chunk metadata 不含 `page_number`；P2-04 出结构化引用时需要把缺失页码渲染为“未知”，不能显示为第 1 页。
 - [ ] 未安装本地 embedding 模型时回退为零向量，检索没有语义排序；按 ADR-001 第 4 节改为“拒绝索引”或“降级关键词检索”，二选一并入 S6。
-- [ ] `GET /api/documents/list` 是占位实现，S2 完成后进入兼容期并删除。
+- [ ] `GET /api/documents/list` 已标记 deprecated，需在兼容期结束后删除并确认前端与文档不再引用。
 - [ ] `services/document_processor.py` 与 `services/rag_service.py` 职责过重，按 `ARCHITECTURE.md` 3.2 的模块边界拆分。
 
 ## 环境注意事项
@@ -48,6 +47,6 @@ S1（P1-01、P1-02）已于 2026-11-22 完成，验证记录见 `CHANGELOG.md`�
 ## Phase 1 入口条件（2026-11-22 调整）
 
 - P0 的 Docker 与 Key 验收被环境阻塞时，按“阻塞项挂起 + 主线继续”推进 Phase 1，不等待解除。
-- 进入 S2 前必须完成 ADR-004，进入 S5 前必须完成 ADR-005；ADR-001 已 Accepted。
+- ADR-004 已在 S2 前完成并 Accepted；进入 S5 前必须完成 ADR-005；ADR-001 已 Accepted。
 - 新增依赖先登记到开发计划 20 节，再安装。
 - 每个切片收尾保持 `scripts/check.ps1` 绿色（Ruff + mypy + pytest + ESLint + Jest + build）。

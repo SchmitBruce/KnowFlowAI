@@ -1,3 +1,4 @@
+from datetime import datetime
 from typing import Literal
 
 from pydantic import BaseModel, Field
@@ -31,4 +32,24 @@ class UploadResponse(BaseModel):
     message: str
     document_id: str
     filename: str
+
+
+class DocumentResponse(BaseModel):
+    id: str
+    filename: str
+    status: str
+    file_size_bytes: int
+    page_count: int
+    chunk_count: int
+    error_message: str | None = None
+    summary: str | None = None
+    created_at: datetime
+    updated_at: datetime
+
+
+class DocumentListResponse(BaseModel):
+    documents: list[DocumentResponse] = Field(default_factory=list)
+    total: int = 0
+    page: int = 1
+    page_size: int = 20
 

@@ -2,7 +2,7 @@
 
 > 文档状态: 执行中 | 最后更新: 2026-11-22 | 说明: 本文档区分“当前实现”“已验证结果”和“目标架构”
 
-当前实现只完成了部分 P0 工程治理；没有依赖安装、pytest、React build 或 Docker 运行记录的内容不得被视为已验证。
+当前实现已完成部分 P0 工程治理、S1 页级解析分块与 S2 文档注册表；Docker 运行和外部模型调用仍需单独验证。
 
 ## 1. 架构目标
 
@@ -25,7 +25,9 @@ flowchart LR
     A --> D[Document Router]
     C --> M[(In-memory Conversations)]
     C --> G[RAG Service]
-    D --> P[Document Processor]
+    D --> DS[Document Service]
+    DS --> DB[(SQLite / PostgreSQL)]
+    DS --> P[Document Processor]
     P --> E[Embedding Provider]
     P --> V[(ChromaDB)]
     G --> V
@@ -41,8 +43,10 @@ flowchart LR
 |---|---|
 | React SPA | 上传文档、发送消息、展示对话、保存当前 conversation/document ID |
 | FastAPI | 暴露上传、聊天、会话与健康检查 API |
-| Document Processor | 文件保存、文本抽取、递归分块、向量生成与 Chroma 写入 |
+| Document Service | 文档注册表状态机、分页查询、删除级联与重建索引编排 |
+| Document Processor | 按页解析、分块、向量生成、Chroma 写入与删除 |
 | RAG Service | 查询预处理、检索、上下文拼装、LLM 调用与回答返回 |
+| SQLite / PostgreSQL | 持久化文档元数据；开发期默认 `backend/data/knowflow.db` |
 | ChromaDB | 持久化文本块向量及文档元数据 |
 | Gemini/OpenAI | 回答生成；Sentence Transformers 提供本地 embedding 回退 |
 | In-memory conversations | 进程内保存聊天历史，重启即丢失 |
@@ -51,12 +55,13 @@ flowchart LR
 
 ### 2.2 基线主要结构问题
 
-- 文档列表接口为占位实现，没有文档生命周期管理。
 - 会话仅保存在内存，前端也没有加载历史会话。
 - API 仍无认证和限流；MIME 校验与完整上传安全基线属于 P1-06。
 - 上传与索引仍同步执行，P1-05 完成前大文档会占用请求线程。
 - Chroma 距离度量和 embedding 模型版本尚未治理，属于 P1-07。
 - 当前只对文件名做 basename 归一化并使用 UUID 存储名；MIME 与内容检查仍待补齐。
+
+S2（2026-11-22）已新增文档注册表与生命周期接口，具体实现见 2.7。
 
 已由 S1（2026-11-22）修复：
 
@@ -68,7 +73,6 @@ flowchart LR
 
 - DOCX 的表格文本尚未提取，段落以外的内容会丢失（见 TODO 技术债）。
 - DOCX 没有分页信息，其 chunk metadata 不含 `page_number`，前端引用需显示为未知页码。
-- 文档列表接口为占位实现，没有文档生命周期管理（P1-03）。
 - 会话仅保存在内存，前端也没有加载历史会话（P1-04）。
 - API 仍无认证和限流；MIME 校验与完整上传安全基线属于 P1-06。
 - 上传与索引仍同步执行，P1-05 完成前大文档会占用请求线程。
@@ -127,6 +131,19 @@ uvicorn 在 Windows 上默认使用 `ProactorEventLoop`。部分 Windows 主机�
 | chunk metadata | `document_id`、`filename`、`chunk_index`（文档内全局递增）、`upload_date`；有真实页码时写 `page_number` | 处理器测试核对页码与下标 |
 | 文本清洗 | PDF 去掉页脚短页码行与每页尾部换行 | 解析器与处理器测试 |
 | 依赖收敛 | 移除未安装的 PyPDF2 分支，`pymupdf` 为唯一 PDF 后端 | ruff、mypy、pytest 全绿 |
+
+### 2.7 文档注册表（S2，2026-11-22）
+
+| 能力 | 实现 | 验证 |
+|---|---|---|
+| 关系数据库 | SQLAlchemy 2.0；默认 SQLite `backend/data/knowflow.db`，`DATABASE_URL` 可覆盖 | 服务与路由测试使用临时 SQLite，不污染开发库 |
+| 文档状态机 | `processing`、`ready`、`failed`；失败写可读 `error_message`，意外异常写通用文案 | 解析失败与意外异常各有服务测试 |
+| 生命周期接口 | `GET /api/documents`（分页）、`GET/DELETE /api/documents/{id}`、`POST /api/documents/{id}/reindex` | 正常、404、文件缺失、删除与重建索引路径均有测试 |
+| 兼容接口 | `GET /api/documents/list` 保留并标记 deprecated | 兼容别名测试通过 |
+| 删除编排 | 先删 Chroma chunks，再删磁盘文件，最后删数据库记录 | 假处理器断言调用与最终状态 |
+| 运行数据隔离 | `backend/data/` 同时加入 Git 与 Docker 忽略规则，容器使用持久卷 | Docker 运行仍未验证 |
+
+上传仍在请求内同步完成索引，异步任务切片的入口条件不变（P1-05）。
 
 ## 3. 目标架构
 
@@ -305,7 +322,7 @@ jobs(id, document_id, type, status, progress, error, created_at, finished_at)
 | [ADR-001](docs/adr/ADR-001-vector-store-and-retrieval-stack.md) | 向量库与检索栈选型：Chroma + cosine，不引入 FAISS/LangChain | Accepted 2026-11-21 | P1-07、P2-02 |
 | ADR-002 | 混合检索与重排策略 | 待写 | P2-02、P2-03 |
 | ADR-003 | 流式回答协议 | 待写 | P2-06 |
-| ADR-004 | 文档、会话和用户的数据模型 | 待写 | P1-03、P1-04 |
+| [ADR-004](docs/adr/ADR-004-document-conversation-data-model.md) | 文档、会话与用户数据模型 | Accepted 2026-11-22 | P1-03、P1-04 |
 | ADR-005 | 后台任务队列选型 | 待写 | P1-05 |
 | ADR-006 | 对象存储与文档安全 | 待写 | P1-06、P4-01 |
 

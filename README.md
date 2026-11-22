@@ -147,6 +147,8 @@ The backend uses `pydantic-settings`. Local development reads `backend/.env`; Do
 | `OPENAI_API_KEY` | OpenAI API key | empty |
 | `UPLOAD_DIR` | Uploaded file directory | `backend/uploads` |
 | `CHROMA_DIR` | Chroma persistence directory | `backend/chroma_db` |
+| `DATABASE_PATH` | SQLite registry file | `backend/data/knowflow.db` |
+| `DATABASE_URL` | Optional SQLAlchemy URL overriding `DATABASE_PATH` | empty |
 | `MAX_UPLOAD_SIZE_MB` | Upload size cap | `50` |
 | `CHROMA_ANONYMIZED_TELEMETRY` | ChromaDB usage telemetry to PostHog | `false` |
 | `CHUNK_SIZE` / `CHUNK_OVERLAP` | Chunking parameters | `1000` / `200` |
@@ -167,11 +169,15 @@ Do not commit `.env`, provider keys, uploads, Chroma data, or local model caches
 |---|---|---|
 | `GET` | `/api/health` | Health check with request ID header |
 | `POST` | `/api/documents/upload` | Validate, store, and synchronously index one document |
-| `GET` | `/api/documents/list` | Placeholder until the registry is implemented |
+| `GET` | `/api/documents` | Paginated document registry, newest first |
+| `GET` | `/api/documents/{id}` | Document metadata and indexing status |
+| `DELETE` | `/api/documents/{id}` | Delete registry row, vector chunks, and stored file |
+| `POST` | `/api/documents/{id}/reindex` | Rebuild vector chunks for an existing document |
+| `GET` | `/api/documents/list` | Deprecated compatibility alias for `GET /api/documents` |
 | `POST` | `/api/chat/` | Retrieve context and generate an answer |
 | `GET` | `/api/chat/conversation/{id}` | Return the in-memory conversation |
 
-Supported upload suffixes are `.pdf`, `.doc`, and `.docx`. Legacy `.doc` parsing is not reliable with `python-docx`; the parser registry and explicit `.doc` policy are tracked as `P1-01`.
+Supported upload suffixes are `.pdf` and `.docx`. Legacy `.doc` files return `415` and must be converted before upload.
 
 ## Quality Checks
 
@@ -207,14 +213,10 @@ curl.exe -X POST http://127.0.0.1:8000/api/documents/upload -F "file=@backend/sa
 
 - Upload and indexing run synchronously and can block a request for large files.
 - Conversations are stored in process memory and disappear after restart.
-- Document listing, deletion, and reindexing are not implemented.
-- Page numbers are currently heuristic metadata, not verified structured citations.
 - There is no authentication, authorization, or rate limiting yet.
-- DOC support is declared but not reliable for legacy binary files.
 - The vector-store distance metric and embedding model version are not yet governed.
 - Docker Compose and the Nginx `/api` proxy remain unverified because Docker is not installed in the current environment.
 - Without `sentence-transformers` installed, embeddings fall back to zero-filled vectors, so retrieval exercises the pipeline but returns chunks in insertion order rather than by semantic rank.
-- A chunk that spans several PDF pages records only the first page number, so `page_number` metadata is heuristic. Tracked as `P1-02`.
 - `google.generativeai` is end-of-life and logs a FutureWarning at import; migrating to `google.genai` is tracked in `TODO.md`.
 - No Python dependency lock file yet; `requirements.txt` and `requirements-dev.txt` carry bounded version ranges only.
 

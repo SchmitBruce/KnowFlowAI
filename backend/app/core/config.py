@@ -49,6 +49,10 @@ class Settings(BaseSettings):
 
     upload_dir: Path = BACKEND_DIR / "uploads"
     chroma_dir: Path = BACKEND_DIR / "chroma_db"
+    database_path: Path = BACKEND_DIR / "data" / "knowflow.db"
+    # Set DATABASE_URL to point at PostgreSQL in production; when empty the
+    # local SQLite file above is used.
+    database_url: str | None = None
     chroma_collection: str = "documents"
     # ChromaDB phones home to PostHog by default. Document contents are
     # customer data, so telemetry stays off unless explicitly enabled.
@@ -73,7 +77,7 @@ class Settings(BaseSettings):
             raise ValueError(f"log_level must be one of {sorted(VALID_LOG_LEVELS)}")
         return normalized
 
-    @field_validator("upload_dir", "chroma_dir")
+    @field_validator("upload_dir", "chroma_dir", "database_path")
     @classmethod
     def resolve_storage_path(cls, value: Path) -> Path:
         if value.is_absolute():
@@ -103,6 +107,13 @@ class Settings(BaseSettings):
     @property
     def cors_origin_list(self) -> list[str]:
         return [origin.strip() for origin in self.cors_origins.split(",") if origin.strip()]
+
+    @property
+    def effective_database_url(self) -> str:
+        """Return the SQLAlchemy URL, defaulting to the local SQLite file."""
+        if self.database_url:
+            return self.database_url
+        return f"sqlite:///{self.database_path.as_posix()}"
 
     @property
     def google_api_key_value(self) -> str | None:

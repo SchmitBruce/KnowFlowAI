@@ -1,73 +1,136 @@
+from __future__ import annotations
+
+from collections.abc import Iterator
 from pathlib import Path
 
+import pytest
 from fastapi.testclient import TestClient
 
 from app.core.config import Settings
+from app.db.database import Database, get_db
 from app.main import app
-from app.parsers.base import CorruptDocumentError, EmptyDocumentError
+from app.parsers.base import CorruptDocumentError
 from app.routers import documents
+from app.services import document_service
+from app.services.document_processor import IndexResult
 
 
 class FakeProcessor:
-    def __init__(self, expected_upload_dir: Path) -> None:
-        self.expected_upload_dir = expected_upload_dir
-        self.received_paths: list[Path] = []
+    """Indexer double that records calls instead of touching ChromaDB."""
 
-    def process_document(self, file_path: Path, filename: str) -> str:
-        self.received_paths.append(file_path)
-        assert file_path.parent == self.expected_upload_dir
-        assert file_path.read_bytes() == b"test document"
-        return "document-1"
+    def __init__(self) -> None:
+        self.indexed: list[tuple[Path, str, str]] = []
+        self.deleted: list[str] = []
 
+    def index_document(self, file_path: Path, filename: str, document_id: str) -> IndexResult:
+        self.indexed.append((file_path, filename, document_id))
+        return IndexResult(document_id=document_id, page_count=2, chunk_count=3)
 
-class FailingProcessor:
-    def __init__(self, error: Exception) -> None:
-        self.error = error
-
-    def process_document(self, file_path: Path, filename: str) -> str:
-        raise self.error
+    def delete_document_chunks(self, document_id: str) -> None:
+        self.deleted.append(document_id)
 
 
-def test_upload_uses_configured_upload_directory(monkeypatch, tmp_path: Path) -> None:
-    settings = Settings(_env_file=None, upload_dir=tmp_path)
-    processor = FakeProcessor(tmp_path)
-    monkeypatch.setattr(documents, "get_settings", lambda: settings)
-    monkeypatch.setattr(documents, "get_document_processor", lambda: processor)
-    client = TestClient(app)
-
-    response = client.post(
-        "/api/documents/upload",
-        files={"file": ("sample.pdf", b"test document", "application/pdf")},
-    )
-
-    assert response.status_code == 200
-    assert response.json()["document_id"] == "document-1"
-    assert processor.received_paths
+class CorruptProcessor(FakeProcessor):
+    def index_document(self, file_path: Path, filename: str, document_id: str) -> IndexResult:
+        raise CorruptDocumentError("The PDF file could not be parsed.")
 
 
-def test_upload_rejects_files_over_configured_limit(monkeypatch, tmp_path: Path) -> None:
-    settings = Settings(_env_file=None, upload_dir=tmp_path, max_upload_size_mb=1)
-    processor = FakeProcessor(tmp_path)
-    monkeypatch.setattr(documents, "get_settings", lambda: settings)
-    monkeypatch.setattr(documents, "get_document_processor", lambda: processor)
-    client = TestClient(app)
-
-    response = client.post(
-        "/api/documents/upload",
-        files={"file": ("large.pdf", b"x" * (1024 * 1024 + 1), "application/pdf")},
-    )
-
-    assert response.status_code == 413
-    assert "too large" in response.json()["detail"].lower()
-
-
-def test_upload_rejects_legacy_doc_before_writing_to_disk(
-    monkeypatch,
+@pytest.fixture
+def api(
     tmp_path: Path,
-) -> None:
-    settings = Settings(_env_file=None, upload_dir=tmp_path)
+    monkeypatch: pytest.MonkeyPatch,
+) -> Iterator[tuple[TestClient, FakeProcessor, Settings, Path]]:
+    settings = Settings(_env_file=None, upload_dir=tmp_path / "uploads")
+    processor = FakeProcessor()
+
     monkeypatch.setattr(documents, "get_settings", lambda: settings)
+    monkeypatch.setattr(document_service, "get_document_processor", lambda: processor)
+
+    database = Database(f"sqlite:///{(tmp_path / 'registry.db').as_posix()}")
+    database.create_all()
+    session = database.session()
+
+    def override_get_db() -> Iterator[object]:
+        yield session
+
+    app.dependency_overrides[get_db] = override_get_db
     client = TestClient(app)
+    try:
+        yield client, processor, settings, settings.upload_dir
+    finally:
+        app.dependency_overrides.clear()
+        session.close()
+        database.dispose()
+
+
+def _upload(client: TestClient, name: str = "policy.pdf") -> dict[str, object]:
+    response = client.post(
+        "/api/documents/upload",
+        files={"file": (name, b"%PDF-1.7 fake body", "application/pdf")},
+    )
+    assert response.status_code == 200, response.text
+    return response.json()
+
+
+def test_upload_registers_document_and_indexes_it(api) -> None:
+    client, processor, _, upload_dir = api
+
+    payload = _upload(client)
+
+    document_id = payload["document_id"]
+    assert processor.indexed[0][1] == "policy.pdf"
+    assert processor.indexed[0][2] == document_id
+    assert list(upload_dir.iterdir())
+
+    listing = client.get("/api/documents").json()
+    assert listing["total"] == 1
+    record = listing["documents"][0]
+    assert record["id"] == document_id
+    assert record["status"] == "ready"
+    assert record["page_count"] == 2
+    assert record["chunk_count"] == 3
+    assert record["file_size_bytes"] > 0
+
+    detail = client.get(f"/api/documents/{document_id}")
+    assert detail.status_code == 200
+    assert detail.json()["filename"] == "policy.pdf"
+
+
+def test_legacy_list_endpoint_still_works(api) -> None:
+    client, _, _, _ = api
+    _upload(client)
+
+    legacy = client.get("/api/documents/list")
+
+    assert legacy.status_code == 200
+    assert legacy.json()["total"] == 1
+
+
+def test_list_documents_paginates_and_reports_total(api) -> None:
+    client, _, _, _ = api
+    document_ids = {
+        _upload(client, f"policy-{index}.pdf")["document_id"]
+        for index in range(3)
+    }
+
+    first_page = client.get("/api/documents?page=1&page_size=2")
+    second_page = client.get("/api/documents?page=2&page_size=2")
+
+    assert first_page.status_code == 200
+    first_payload = first_page.json()
+    assert first_payload["total"] == 3
+    assert first_payload["page"] == 1
+    assert first_payload["page_size"] == 2
+    assert len(first_payload["documents"]) == 2
+    assert len(second_page.json()["documents"]) == 1
+    returned_ids = {
+        *[item["id"] for item in first_payload["documents"]],
+        *[item["id"] for item in second_page.json()["documents"]],
+    }
+    assert returned_ids == document_ids
+
+def test_upload_rejects_legacy_doc_without_creating_a_record(api) -> None:
+    client, processor, _, upload_dir = api
 
     response = client.post(
         "/api/documents/upload",
@@ -76,16 +139,13 @@ def test_upload_rejects_legacy_doc_before_writing_to_disk(
 
     assert response.status_code == 415
     assert ".docx" in response.json()["detail"]
-    assert list(tmp_path.iterdir()) == []
+    assert client.get("/api/documents").json()["total"] == 0
+    assert not processor.indexed
+    assert not upload_dir.exists() or list(upload_dir.iterdir()) == []
 
 
-def test_upload_rejects_unknown_extension_with_readable_message(
-    monkeypatch,
-    tmp_path: Path,
-) -> None:
-    settings = Settings(_env_file=None, upload_dir=tmp_path)
-    monkeypatch.setattr(documents, "get_settings", lambda: settings)
-    client = TestClient(app)
+def test_upload_rejects_unknown_extension(api) -> None:
+    client, _, _, _ = api
 
     response = client.post(
         "/api/documents/upload",
@@ -94,15 +154,29 @@ def test_upload_rejects_unknown_extension_with_readable_message(
 
     assert response.status_code == 400
     assert "Unsupported file type" in response.json()["detail"]
-    assert list(tmp_path.iterdir()) == []
+    assert client.get("/api/documents").json()["total"] == 0
 
 
-def test_upload_reports_corrupt_document_and_cleans_up(monkeypatch, tmp_path: Path) -> None:
-    settings = Settings(_env_file=None, upload_dir=tmp_path)
-    processor = FailingProcessor(CorruptDocumentError("The PDF file could not be parsed."))
-    monkeypatch.setattr(documents, "get_settings", lambda: settings)
-    monkeypatch.setattr(documents, "get_document_processor", lambda: processor)
-    client = TestClient(app)
+def test_upload_marks_record_failed_when_file_is_too_large(api) -> None:
+    client, _, settings, upload_dir = api
+    settings.max_upload_size_mb = 1
+
+    response = client.post(
+        "/api/documents/upload",
+        files={"file": ("large.pdf", b"x" * (1024 * 1024 + 1), "application/pdf")},
+    )
+
+    assert response.status_code == 413
+    records = client.get("/api/documents").json()["documents"]
+    assert len(records) == 1
+    assert records[0]["status"] == "failed"
+    assert "too large" in (records[0]["error_message"] or "").lower()
+    assert list(upload_dir.iterdir()) == []
+
+
+def test_upload_marks_record_failed_when_the_file_is_corrupt(api, monkeypatch) -> None:
+    client, _, _, upload_dir = api
+    monkeypatch.setattr(document_service, "get_document_processor", lambda: CorruptProcessor())
 
     response = client.post(
         "/api/documents/upload",
@@ -110,24 +184,56 @@ def test_upload_reports_corrupt_document_and_cleans_up(monkeypatch, tmp_path: Pa
     )
 
     assert response.status_code == 422
-    assert "could not be parsed" in response.json()["detail"]
-    assert list(tmp_path.iterdir()) == []
+    records = client.get("/api/documents").json()["documents"]
+    assert records[0]["status"] == "failed"
+    assert "could not be parsed" in (records[0]["error_message"] or "")
+    assert list(upload_dir.iterdir()) == []
 
 
-def test_upload_reports_empty_document_and_cleans_up(monkeypatch, tmp_path: Path) -> None:
-    settings = Settings(_env_file=None, upload_dir=tmp_path)
-    processor = FailingProcessor(
-        EmptyDocumentError("The uploaded document contains no extractable text.")
-    )
-    monkeypatch.setattr(documents, "get_settings", lambda: settings)
-    monkeypatch.setattr(documents, "get_document_processor", lambda: processor)
-    client = TestClient(app)
+def test_delete_removes_chunks_file_and_record(api) -> None:
+    client, processor, _, upload_dir = api
+    document_id = _upload(client)["document_id"]
+    assert list(upload_dir.iterdir())
 
-    response = client.post(
-        "/api/documents/upload",
-        files={"file": ("blank.pdf", b"%PDF-1.7 blank", "application/pdf")},
-    )
+    response = client.delete(f"/api/documents/{document_id}")
 
-    assert response.status_code == 400
-    assert "no extractable text" in response.json()["detail"]
-    assert list(tmp_path.iterdir()) == []
+    assert response.status_code == 204
+    assert processor.deleted == [document_id]
+    assert list(upload_dir.iterdir()) == []
+    assert client.get("/api/documents").json()["total"] == 0
+    assert client.get(f"/api/documents/{document_id}").status_code == 404
+    assert client.delete(f"/api/documents/{document_id}").status_code == 404
+
+
+def test_reindex_rebuilds_chunks_for_the_same_document(api) -> None:
+    client, processor, _, _ = api
+    document_id = _upload(client)["document_id"]
+
+    response = client.post(f"/api/documents/{document_id}/reindex")
+
+    assert response.status_code == 200
+    assert response.json()["status"] == "ready"
+    assert processor.deleted == [document_id]
+    assert [entry[2] for entry in processor.indexed] == [document_id, document_id]
+
+
+def test_reindex_reports_missing_file(api) -> None:
+    client, _, _, upload_dir = api
+    document_id = _upload(client)["document_id"]
+    for path in upload_dir.iterdir():
+        path.unlink()
+
+    response = client.post(f"/api/documents/{document_id}/reindex")
+
+    assert response.status_code == 409
+    record = client.get(f"/api/documents/{document_id}").json()
+    assert record["status"] == "failed"
+    assert "missing" in (record["error_message"] or "")
+
+
+def test_unknown_document_returns_404(api) -> None:
+    client, _, _, _ = api
+
+    assert client.get("/api/documents/missing").status_code == 404
+    assert client.delete("/api/documents/missing").status_code == 404
+    assert client.post("/api/documents/missing/reindex").status_code == 404

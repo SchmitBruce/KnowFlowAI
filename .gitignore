@@ -28,6 +28,7 @@ htmlcov/
 backend/uploads/
 backend/chroma_db/
 backend/samples/
+backend/data/
 backend/*.log
 *.log
 

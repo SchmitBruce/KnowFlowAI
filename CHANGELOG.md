@@ -30,6 +30,11 @@
 - 2026-11-22: [P1-01] 新增 `backend/app/parsers/`：`Parser` 协议、`PageText`/`ParsedDocument`、`PdfParser`、`DocxParser`、`ParserRegistry`，以及 `UnsupportedDocumentError`/`LegacyFormatError`/`CorruptDocumentError`/`EmptyDocumentError` 四类可映射错误。
 - 2026-11-22: [P1-02] 新增 `backend/app/chunking/page_chunker.py`：按页切分，chunk 不跨页，`chunk_index` 文档内全局递增，页码直接继承解析结果。
 - 2026-11-22: [P1-01/P1-02] 新增 `backend/tests/conftest.py`（真实 PDF/DOCX 工厂）与 `test_parsers.py`、`test_page_chunking.py`；`test_document_processor.py` 增加页码与 DOCX 无页码的端到端断言。
+- 2026-11-22: [P1-03] 新增 [ADR-004](docs/adr/ADR-004-document-conversation-data-model.md)，确定 SQLAlchemy 关系模型、文档三态、UTC 时间戳、级联边界与迁移触发条件。
+- 2026-11-22: [P1-03] 新增 `backend/app/db/` 与 `backend/app/services/document_service.py`：SQLAlchemy 文档表、`processing/ready/failed` 状态机、分页列表、删除级联和失败原因持久化。
+- 2026-11-22: [P1-03] 新增 `GET /api/documents`、`GET/DELETE /api/documents/{id}`、`POST /api/documents/{id}/reindex`；`GET /api/documents/list` 转为 deprecated 兼容别名。
+- 2026-11-22: [P1-03] 新增数据库与文档服务测试，覆盖上传注册、分页、删除级联、reindex 幂等、文件缺失、404、解析失败和意外索引异常。
+- 2026-11-22: [P1-03] `backend/.env.example`、根 `.env.example`、Dockerfile、Compose 和忽略规则加入 `DATABASE_PATH/DATABASE_URL` 与 `backend/data/` 持久化/隔离配置。
 
 ### Changed
 
@@ -57,6 +62,10 @@
 - 2026-11-22: [P1-01] `DocumentProcessor.process_document` 改为“注册表解析 → 页级分块 → 向量写入”，删除 `extract_text_from_pdf`、`extract_text_from_docx`、`recursive_chunk_text` 与 `_page_number_for_chunk`。
 - 2026-11-22: [P1-01] 上传路由的扩展名白名单改为解析器注册表：`.doc` 返回 415 且不落盘，未知后缀返回 400，损坏文件 422，无文本 400，失败上传一律清理磁盘文件。
 - 2026-11-22: [P1-01] PDF 解析收敛为 PyMuPDF 单一后端（`import pymupdf`），删除未安装的 PyPDF2 分支；`scripts/make_sample_docs.py` 同步改用 `pymupdf`，pyproject 的 mypy 覆盖从 `fitz.*` 改为 `pymupdf.*`。
+- 2026-11-22: [P1-03] `DocumentProcessor` 新增调用方传入 `document_id` 的索引入口与向量 chunk 删除入口；上传先创建 `processing` 记录，成功后写页数、块数并切为 `ready`。
+- 2026-11-22: [P1-03] 文档列表改为数据库分页查询，`total` 表示全量记录数，支持 `page` 与 `page_size`，默认 `1/20`，最大页大小 `100`。
+- 2026-11-22: [P1-03] 后端配置新增 `DATABASE_PATH` 与可选 `DATABASE_URL`，默认数据库为 `backend/data/knowflow.db`。
+- 2026-11-22: [P1-03] README、架构、开发计划、TODO 与项目总览同步文档注册表和依赖配置变化。
 
 ### Fixed
 
@@ -73,6 +82,8 @@
 - 2026-11-22: [P1-02] 修复两页短文本合并为单 chunk 后只记录首页页码的缺陷；chunk 现在严格归属单一页，页码由解析器提供。
 - 2026-11-22: [P1-02] PDF 每页尾部换行与页脚短页码行不再进入 chunk 文本，避免污染 embedding 与引用片段。
 - 2026-11-22: [P1-01] 修复上传失败日志使用 `extra={"filename": ...}` 与 `LogRecord.filename` 冲突导致的 `KeyError`，统一改为 `upload_filename`。
+- 2026-11-22: [P1-03] 修复上传或索引失败后只返回错误、数据库无记录的问题；失败记录保留 `failed` 状态与 `error_message`，磁盘半成品文件仍会清理。
+- 2026-11-22: [P1-03] 修复文档列表无法在服务重启后恢复的问题；文档元数据现持久化到 SQLite，Chroma 仍单独保存向量。
 
 ### Removed
 
@@ -84,7 +95,8 @@
 - 2026-11-09: [P1-06 部分] 上传写入过程执行 `MAX_UPLOAD_SIZE_MB` 限制，超限返回 413 并清理部分文件。
 - 2026-11-09: [P0-04] 聊天与文档处理异常只返回通用错误，详细异常仅写服务端日志。
 - 待完成：MIME、内容嗅探、认证、授权和限流仍属于 P1-06。
-- 2026-11-19: [P0-08] 默认关闭 ChromaDB 匹名遥测，避免文档类业务数据相关的使用事件外发。
+- 2026-11-19: [P0-08] 默认关闭 ChromaDB 匿名遥测，避免文档类业务数据相关的使用事件外发。
+- 2026-11-22: [P1-03] `backend/data/` 加入 Git 与 Docker 忽略规则，SQLite 运行数据不会进入镜像或版本库；容器通过独立卷持久化。
 
 ### Verification
 
@@ -110,6 +122,9 @@
 - 2026-11-22: [P1-01/P1-02] 后端门禁：`ruff check backend` 无告警，`mypy backend/app` 21 个文件无错，`pytest` 48 passed。
 - 2026-11-22: [P1-01/P1-02] `scripts/check.ps1` 完整执行退出码 0：后端 48 passed，ESLint 0 告警，Jest 5 passed，前端生产构建 Compiled successfully。
 - 2026-11-22: [P1-02] 回归测试证明两页短文本 PDF 不再合并：两个 chunk 分别为 page 1 与 page 2；长页拆分成多 chunk 时页码保持不变；DOCX chunk 不写 `page_number`。
+- 2026-11-22: [P1-03] 后端门禁：`ruff check backend` 无告警，`mypy backend/app` 25 个文件无错，`pytest` 55 passed。
+- 2026-11-22: [P1-03] 分页回归测试先失败（响应缺少分页字段），实现后通过；3 条记录按 `page_size=2` 返回 2 + 1 条且 `total=3`。
+- 2026-11-22: [P1-03] `scripts/check.ps1` 完整执行退出码 0：Ruff 无告警、mypy 25 个文件无错、pytest 55 passed、ESLint 0 告警、Jest 5 passed、前端生产构建成功。
 
 ## 变更记录规则
 

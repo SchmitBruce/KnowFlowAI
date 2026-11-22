@@ -1,6 +1,6 @@
 # KnowFlow AI 开发计划与进度
 
-> 文档状态: 执行中 | 最后更新: 2026-11-22 | 当前阶段: Phase 0 收尾 + Phase 1 起步（切片 S1）
+> 文档状态: 执行中 | 最后更新: 2026-11-22 | 当前阶段: Phase 0 收尾 + Phase 1 持久化（S2 已完成，下一片 S3）
 > 计划版本: v1.2 | 执行周期: 6 周（单人全职，2026-11-21 重新基线） | 定位: 企业工程实践 + 求职作品集
 
 ## 1. 计划使用方式
@@ -74,7 +74,7 @@
 | [ADR-001](docs/adr/ADR-001-vector-store-and-retrieval-stack.md) | 向量库与检索栈选型：Chroma + cosine，不引入 FAISS/LangChain | P1-07、P2-02 | Accepted（2026-11-21） |
 | ADR-002 | 混合检索与重排策略 | P2-02、P2-03 | 待写，进入 P2 前完成 |
 | ADR-003 | 流式回答协议 | P2-06 | 待写，实现前完成 |
-| ADR-004 | 文档、会话与用户数据模型 | P1-03、P1-04 | 待写，S2 实现前完成 |
+| [ADR-004](docs/adr/ADR-004-document-conversation-data-model.md) | 文档、会话与用户数据模型 | P1-03、P1-04 | Accepted（2026-11-22） |
 | ADR-005 | 后台任务队列选型 | P1-05 | 待写，S5 实现前完成 |
 | ADR-006 | 对象存储与文档安全 | P1-06、P4-01 | 待写 |
 
@@ -91,10 +91,11 @@ ADR 编号沿用 `ARCHITECTURE.md` 9 的预留顺序，新增决策往后追加�
 | 配置与日志治理 | Done | pydantic-settings 与 request-id 访问日志 2026-11-19 实测通过 |
 | 前端与反向代理 | In Progress | API 地址已外置，Jest 5 例与生产构建通过；Nginx `/api` 仍缺 Docker 验证 |
 | 可运行基线 | In Progress | 后端实测启动，离线主链路跑通；有 Key 问答缺密钥未验证 |
-| 自动化测试 | In Progress | 后端 pytest 27 例、前端 Jest 5 例实测通过；E2E 尚未建立 |
+| 自动化测试 | In Progress | 后端 pytest 55 例、前端 Jest 5 例实测通过；E2E 尚未建立 |
 | 容器部署 | Blocked | Compose 与启动链路已修复；本机未安装 Docker |
 | 参考模板对照 | Done | `pdf-chat-main` 只读分析完成，借鉴项已映射到任务 ID，见 1.3 与 ADR-001 |
 | 页级解析与分块 | Done | S1 重构完成：解析器注册表 + 按页分块 + 页码回归测试，2026-11-22 门禁全绿 |
+| 文档注册表 | Done | S2 完成：SQLAlchemy 文档表、分页 list/get/delete/reindex、状态机与级联删除，2026-11-22 后端门禁全绿 |
 
 ## 3. 阶段路线图
 
@@ -126,7 +127,7 @@ ADR 编号沿用 `ARCHITECTURE.md` 9 的预留顺序，新增决策往后追加�
 |---|---|---|---|---|
 | P1-01 | 解析器注册表与文件校验 | P0 | Done | `Parser` 协议 + 后缀注册表；PDF/DOCX 正确；`.doc` 返回 415；大小写兼容；损坏文件 422（见 5.1） |
 | P1-02 | 页级解析与 chunk 页跨度 | P0 | Done | 按页切分且 chunk 不跨页；页码只来自解析结果；跨页合并缺陷已有回归测试（见 5.1） |
-| P1-03 | 文档注册表与 list/delete/reindex | P0 | Todo | 文档表 + 三态 status + `error_message`；删除级联清理 DB、Chroma 与磁盘（见 5.1） |
+| P1-03 | 文档注册表与 list/delete/reindex | P0 | Done | 文档表 + 三态 status + `error_message` + 分页；删除级联清理 DB、Chroma 与磁盘（见 5.1） |
 | P1-04 | 会话与消息持久化 | P0 | Todo | 会话与消息落库；重启后可恢复；首条消息自动生成标题（见 5.1） |
 | P1-05 | 上传与索引任务异步化 | P0 | Todo | 上传立即返回 job，后台解析入库；`/api/jobs/{id}` 可查进度（见 5.1） |
 | P1-06 | 认证、限流、MIME 与文件名安全 | P0 | Todo | 扩展名、MIME、magic bytes、大小四道校验；未授权 401；安全回归测试通过（见 5.1） |
@@ -389,13 +390,15 @@ P0 剩余两项（Docker 验证、有 Key 问答）被本机环境阻塞，不�
 | S6 | Chroma 距离度量与模型版本治理 | P1-07，ADR-001 落地 | 0.5 天 | cosine 显式配置，跨模型查询被拒绝 |
 | S7 | golden set 与检索基线 | P2-01 | 1 天 | recall@5 与 MRR 基线写入 `docs/evaluation/` |
 
-S1 已于 2026-11-22 完成：P1-01、P1-02 标记 Done；pytest 48 passed，Ruff、mypy、ESLint、Jest 5 passed 与前端生产构建均通过，`scripts/check.ps1` 退出码 0。下一片为 S2。
+S1 已于 2026-11-22 完成：P1-01、P1-02 标记 Done；pytest 48 passed，Ruff、mypy、ESLint、Jest 5 passed 与前端生产构建均通过，`scripts/check.ps1` 退出码 0。
+
+S2 已于 2026-11-22 完成：ADR-004 Accepted；新增 SQLAlchemy 文档注册表、分页 list/get/delete/reindex、状态机与删除级联，后端 pytest 55 passed。下一片为 S3 会话与消息持久化。
 
 执行纪律：
 
 1. 每个切片先写失败测试再改实现；一个切片一次提交，遵循 Conventional Commits。
 2. S1 至 S3 完成后立刻录一次演示（上传、管理、引用问答），不把演示留到最后一周。
-3. S2 起引入 SQLAlchemy，属于新增依赖，先登记到 20 节再安装。
+3. SQLAlchemy 已在 S2 引入并登记到 20 节；后续数据库依赖变更仍需先登记。
 4. 环境阻塞解除后立即回填 P0-05、P0-06、P0-08，并更新里程碑状态。
 5. 每个切片收尾同步 `CHANGELOG.md`、`TODO.md` 与本文档状态；未满足验收标准不得标 `Done`。
 
