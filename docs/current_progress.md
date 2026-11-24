@@ -1,9 +1,9 @@
 # KnowFlow AI 当前进度
 
-> 快照: 2026-11-24（Asia/Shanghai）
+> 快照: 2026-11-25（Asia/Shanghai）
 > Git 分支: `codex/p0-verification`
 > 已提交 HEAD: `2c746a1`+（本文件在该提交中入库，之后的提交只会更靠后）
-> 当前工作区: 干净；P3-02..P3-06、KF-004、KF-006、KF-010、KF-020 已入库（`0f32f25` + `1d2e366`）
+> 当前工作区: 以 `git status` 为准；本文件只描述已入库的基线
 > 结论: S4 已收口（含旧库迁移），前端主流程（认证 → 上传 → 流式问答 → 引用）已可用
 
 ## 1. 一句话交接
@@ -49,13 +49,13 @@
 - 后端：`legacy_migration.py`、`scripts/migrate_s2_s3_database.py`、会话管理端点、prompt 注入约束、批量聊天线程池化。
 - 前端：`chatStream.js`、`Markdown.js`、`data.js`、`Sidebar.js`、`MessageList.js`、`Composer.js`、重写的编排层 `App.js`。
 - 测试：新增 `test_conversation_router.py`(10)、`test_legacy_migration.py`(8)、`test_rate_limit.py`(5)、`chatStream.test.js`(11)、`Sidebar.test.js`(10)、`MessageList.test.js`(5)、`App.streaming.test.js`(3)。
-- E2E：`frontend/playwright.config.js` + `frontend/tests/e2e/chat-pipeline.spec.js`，3 例浏览器冒烟在本机 Chrome 上通过（注册→上传→流式→引用、流失败重试、令牌过期回登录）；后端由 `page.route` 打桩。
+- E2E：`frontend/playwright.config.js` + `frontend/tests/e2e/chat-pipeline.spec.js`，3 例浏览器冒烟通过（注册→上传→流式→引用、流失败重试、令牌过期回登录）；后端由 `page.route` 打桩。配置自动复用本机 Edge（无则 Chrome），不下载 Chromium。
 
 未完成项：`KF-006` 的上传路径、`KF-018` 的当前会话恢复、`KF-013` 的 CI 与全栈 E2E，均已在 `docs/known_issues.md` 标注。
 
 ## 4. 当前质量基线
 
-执行日期：2026-11-24（P3 与 KF 收尾之后）。
+执行日期：2026-11-25（P3 与 KF 收尾之后，含浏览器来源改为复用 Edge）。
 
 | 命令 | 结果 | 说明 |
 |---|---|---|
@@ -65,7 +65,8 @@
 | `npm run lint` | Pass | 0 warning |
 | `npm test -- --watchAll=false` | Pass | 7 suites，48 tests |
 | `npm run build` | Pass | React production build compiled successfully |
-| `npx playwright test` | Pass | 3 passed（`E2E_CHANNEL=chrome`，打桩 `/api/**`）；默认门禁不包含，见 `-RunE2E` |
+| `npx playwright test` | Pass | 3 passed（自动用本机 Edge，打桩 `/api/**`）；默认门禁不包含，见 `-RunE2E` |
+| `scripts/check.ps1 -RunE2E` | Pass | 整条门禁退出码 0（ruff/mypy/pytest/eslint/jest/build/E2E 全绿，2026-11-25 实测 74s）；本机需先设 `PYTEST_ADDOPTS`，见下方环境说明 |
 | `docker compose config` | Not run | 本机无 Docker |
 | 真实 Gemini/OpenAI 问答 | Not run | 无可用 Key |
 
@@ -96,6 +97,17 @@ pytest: 72 passed, 2 failed
 `--basetemp=E:/KnowFlowAi/.pytest_tmp` 可正常执行。另外 `E:\KnowFlowAi\.pytest_cache` 写入被拒（WinError 5），
 pytest 会吞掉最终汇总行；加 `-p no:cacheprovider` 或 `--junitxml` 可拿到确定性结果。两者都是环境问题，不是项目缺陷，但换 Agent 或 CI 时会复现。
 
+跑整条门禁时把这两个参数交给环境变量即可，不必改脚本：
+
+```powershell
+$env:PYTEST_ADDOPTS = "--basetemp=E:/KnowFlowAi/.pytest_tmp/gate -p no:cacheprovider"
+.\scripts\check.ps1 -RunE2E
+```
+
+`--basetemp` 要用正斜杠或双反斜杠：单反斜杠在这条链路上会被吞掉，生成 `E:KnowFlowAipytest_tmpgate` 这类目录。另外 PowerShell 里执行策略默认禁止运行 `.ps1`，需要 `Set-ExecutionPolicy -Scope Process Bypass` 或 `powershell -ExecutionPolicy Bypass -File`；若把脚本输出 `2>&1` 再管道，Windows PowerShell 会把原生程序的 stderr（如 Browserslist 提示）当成错误记录抛出 `NativeCommandError`，所以直接运行、不要重定向。
+
+浏览器冒烟不需要下载 Chromium：`playwright.config.js` 会依次找本机 Edge、Chrome，找不到才退回 Playwright 自带 Chromium（那时才需要 `npx playwright install chromium`）。
+
 警告：
 
 - `google.generativeai` 已停止维护，导入时输出 FutureWarning（见 `KF-012`）。
@@ -121,7 +133,7 @@ pytest 会吞掉最终汇总行；加 `-p no:cacheprovider` 或 `--junitxml` 可
 | Docker | 未安装 |
 | Gemini/OpenAI Key | 未配置/未验证 |
 | `backend/.env` | 存在；未包含非空 JWT 配置 |
-| Playwright 浏览器 | 未下载 Chromium（CDN 极慢）；用本机 Chrome 通过 `E2E_CHANNEL=chrome` 运行 |
+| Playwright 浏览器 | 未下载 Chromium（CDN 两次失败）；配置自动复用本机 Edge，无需下载 |
 
 因 `sentence-transformers`/`torch` 未安装，当前后端会使用零向量 embedding。检索链路能运行，但语义排序不可信。
 
@@ -265,7 +277,7 @@ cd frontend
 npm run lint
 npm test -- --watchAll=false
 npm run build
-npm run test:e2e   # 需要已装浏览器；或 $env:E2E_CHANNEL="chrome"
+npm run test:e2e   # 自动复用本机 Edge/Chrome；CI 需先 npx playwright install chromium
 cd ..
 .\scripts\check.ps1            # 默认不含 E2E
 .\scripts\check.ps1 -RunE2E    # 含浏览器冒烟

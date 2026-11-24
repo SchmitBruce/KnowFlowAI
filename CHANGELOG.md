@@ -62,7 +62,7 @@
 - 2026-11-24: [KF-004] 新增 `backend/app/db/legacy_migration.py` 与 `scripts/migrate_s2_s3_database.py`：只读报告、备份、事务内重建 `documents`/`conversations`、回填 `owner_id`、`PRAGMA foreign_key_check` 校验。
 - 2026-11-24: [P3-06] 新增 `chatStream.test.js`、`Sidebar.test.js`、`MessageList.test.js`、`App.streaming.test.js` 与 `setupTests.js`（jest-dom、TextEncoder 垫片）。
 - 2026-11-24: [KF-010] 新增 `backend/tests/test_rate_limit.py`：窗口上限、剩余等待、窗口恢复、按 key 隔离、429 + `Retry-After`。
-- 2026-11-24: [P3-06] 新增 `frontend/playwright.config.js` 与 `frontend/tests/e2e/chat-pipeline.spec.js`：3 例浏览器冒烟，`page.route('**/api/**')` 打桩后端，支持 `E2E_CHANNEL=chrome|msedge` 复用本机浏览器。
+- 2026-11-24: [P3-06] 新增 `frontend/playwright.config.js` 与 `frontend/tests/e2e/chat-pipeline.spec.js`：3 例浏览器冒烟，`page.route('**/api/**')` 打桩后端。配置自动探测本机 Edge → Chrome，找不到才用 Playwright 自带 Chromium；`E2E_CHANNEL=msedge|chrome|bundled` 可覆盖。
 - 2026-11-24: [P0-07] `scripts/check.ps1` 新增 `-RunE2E` 开关，默认不跑浏览器测试，避免无浏览器环境下整条门禁失败。
 
 ### Changed
@@ -201,9 +201,9 @@
 - 2026-11-24: [P1-06] 后端门禁复跑：`ruff`/`mypy` 无问题，`pytest` 113 passed（JUnit 报告 `errors=0 failures=0`）。本机 `.pytest_cache` 写入被拒，需加 `-p no:cacheprovider` 才能得到完整汇总行。
 - 2026-11-24: [P3/KF-004/KF-006] 后端门禁：`ruff` 通过、`mypy` 33 个 source files 无错、`pytest` 139 passed（JUnit `errors=0 failures=0 skipped=0`）。
 - 2026-11-24: [P3-02..P3-06] 前端门禁：`eslint` 0 告警、`jest` 7 suites / 48 tests passed、生产构建成功。
-- 2026-11-24: [P3-06] 浏览器冒烟：`E2E_CHANNEL=chrome npm run test:e2e` 3 passed（12.0s）——注册→上传→流式回答（Markdown 渲染 + 引用芯片展开）、流失败显示重试、流式 401 回到登录并提示会话过期。后端由 `page.route('**/api/**')` 打桩，因此不是全栈 E2E。
+- 2026-11-24: [P3-06] 浏览器冒烟：`npm run test:e2e` 3 passed（13.4s，自动复用本机 Edge）——注册→上传→流式回答（Markdown 渲染 + 引用芯片展开）、流失败显示重试、流式 401 回到登录并提示会话过期。后端由 `page.route('**/api/**')` 打桩，因此不是全栈 E2E。`E2E_CHANNEL=chrome` 下同样 3 passed（12.0s）。
 - 2026-11-24: [P3-06] trace 默认关闭、`E2E_TRACE=1` 才开 `retain-on-failure`：开启时每次运行会留下上百个 screencast/network 分片，反复跑会让 `test-results/` 膨胀。
-- 2026-11-24: [P3-06] 本机 `npx playwright install chromium` 下载 2 分半无进展（仅创建 `__dirlock`），改用已安装的 Chrome；为此配置支持 `E2E_CHANNEL=chrome|msedge`。
+- 2026-11-24: [P3-06] 本机 `npx playwright install chromium` 两次失败（CDN：仅创建 `__dirlock`；npm 侧还有一次 safe-delete 拦截），因此改为优先复用系统浏览器：Edge（Windows 预装）→ Chrome → 自带 Chromium，`E2E_CHANNEL` 仍可覆盖。
 - 2026-11-24: [KF-004] 迁移脚本测试 8 例：只读计划、回填并保留行数、外键与索引、重复执行 no-op、未知账号回滚、缺列补默认值、缺库拒绝、空库回滚。
 
 ## 变更记录规则

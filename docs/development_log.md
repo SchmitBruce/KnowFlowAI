@@ -588,13 +588,13 @@ jest  : 7 suites / 48 tests passed
 build : Compiled successfully
 ```
 
-浏览器冒烟（`E2E_CHANNEL=chrome npm run test:e2e`，本机已装 Chrome，避免下载 Chromium）：
+浏览器冒烟（`npm run test:e2e`，配置自动复用本机 Edge，无需下载 Chromium）：
 
 ```text
-ok 1 register, upload, stream a Markdown answer and show citations (1.1s)
-ok 2 a failed stream surfaces an alert with a retry affordance (456ms)
-ok 3 an expired token during streaming returns the user to the sign-in screen (440ms)
-3 passed (12.0s)
+ok 1 [msedge] register, upload, stream a Markdown answer and show citations (1.6s)
+ok 2 [msedge] a failed stream surfaces an alert with a retry affordance (526ms)
+ok 3 [msedge] an expired token during streaming returns the user to the sign-in screen (488ms)
+3 passed (13.4s)
 ```
 
 这三例覆盖的是 jsdom 假不了的部分：真实 `fetch` + `ReadableStream` 分帧、真实 DOMPurify 净化、真实 `localStorage` 会话。后端全部由 `page.route('**/api/**')` 打桩，所以不是全栈 E2E。
@@ -612,7 +612,7 @@ ok 3 an expired token during streaming returns the user to the sign-in screen (4
 - **Playwright 安装被上一次中断留下残缺包**：`node_modules/playwright`、`playwright-core` 只有 `lib/`，缺 `package.json`，导致 `npx playwright test` 报 `Cannot find module 'playwright/test'`。npm 认为它们"已安装"不会重装，最终从 `node_modules/.package-lock.json` 删掉这三条清单项再 `npm install` 才恢复。
 - **`getByLabel('Message')` 命中了两个元素**：`Send message` 按钮的 `aria-label` 也包含 `Message`，`getByLabel` 默认是子串匹配。改用 `getByRole('textbox', { name: 'Message' })`。这类"可访问名称互相包含"的坑只在真实浏览器 + 严格模式下暴露，jsdom 单测不会报。
 - **沙箱的批量删除保护**：Playwright 每次运行前会清空 `test-results/`，一次删除 54 个文件触发 `SAFE_DELETE_BULK_CONFIRM_REQUIRED`，测试在启动前就失败。根因是 trace 开着时 Playwright 会持续写 screencast/network 分片（一次通过也留 111 个文件），下次运行前再统一清理。改成 trace 默认关闭（`E2E_TRACE=1` 才开）后，通过的一次运行只留一个 `.last-run.json`，可反复执行。`test-results/`、`playwright-report/` 本就在 `.gitignore` 里。
-- **Playwright CDN 下载极慢**：`npx playwright install chromium` 两分半仍只建了 `__dirlock`。本机已装 Chrome 与 Edge，于是给配置加了 `E2E_CHANNEL`，用 `channel: 'chrome'` 跑系统浏览器，整条套件 11.8 秒跑完。
+- **Playwright CDN 下载极慢**：`npx playwright install chromium` 两次尝试都没越过 `__dirlock`（后一次直接报 `Download failure, code=1`）。本机已装 Chrome 与 Edge，于是给配置加了 `E2E_CHANNEL`，用系统浏览器跑，整条套件 11.8 秒跑完。
 
 ### 13.5 未做与后续
 
@@ -621,3 +621,29 @@ ok 3 an expired token during streaming returns the user to the sign-in screen (4
 - 上传异步化（S5/P1-05）：KF-006 只剩这一段。
 - KF-018 剩余部分：当前会话 ID 未进 URL/存储，刷新后要重新点。
 - CI 接线（KF-013）：门禁脚本已支持 `-RunE2E`，但还没有 workflow；CI 里还得先解决 chromium 下载。
+
+### 13.6 浏览器来源改为自动探测（2026-11-25 补充）
+
+上一轮靠 `E2E_CHANNEL=chrome` 才能跑，等于把"这台机器上恰好装了 Chrome"写进了使用方式。既然本机 Edge 可用，就把选择逻辑收进配置，默认不需要任何环境变量。
+
+`playwright.config.js` 的顺序：
+
+```text
+E2E_CHANNEL 显式指定   -> 用它（msedge / chrome）
+否则探测本机安装路径   -> Edge（Windows 预装）-> Chrome
+都找不到              -> Playwright 自带 Chromium（需 npx playwright install chromium）
+E2E_CHANNEL=bundled    -> 强制用自带 Chromium，给 CI 留一条确定路径
+```
+
+把 Edge 放第一位是因为它在本机一定存在：Windows 11 自带，不需要下载，也就绕开了那个反复失败的 CDN。代价是浏览器版本随系统更新漂移，所以 CI 里应显式 `E2E_CHANNEL=bundled` 并先装 Chromium，避免"本地绿、CI 红"或反过来。
+
+实测（不带环境变量，自动命中 msedge）：
+
+```text
+ok 1 [msedge] register, upload, stream a Markdown answer and show citations (1.6s)
+ok 2 [msedge] a failed stream surfaces an alert with a retry affordance (526ms)
+ok 3 [msedge] an expired token during streaming returns the user to the sign-in screen (488ms)
+3 passed (13.4s)
+```
+
+同一套用例在 `E2E_CHANNEL=chrome` 下为 12.0s，两者无行为差异——用例只依赖 `devices['Desktop Chrome']` 的视口与 UA，Edge 与 Chrome 同为 Chromium 内核。

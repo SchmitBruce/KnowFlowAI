@@ -258,18 +258,20 @@ frontend/tests/e2e/chat-pipeline.spec.js 3 例，`page.route('**/api/**')` 打�
 
 ```powershell
 cd frontend
-npx playwright install chromium      # 默认：下载 Playwright 自带 Chromium
-npm run test:e2e
-$env:E2E_CHANNEL="chrome"; npm run test:e2e   # 已装 Chrome/Edge 时免下载
+npm run test:e2e                              # 自动用本机 Edge（无则 Chrome），不下载
+$env:E2E_CHANNEL="msedge"; npm run test:e2e   # 指定浏览器：msedge | chrome
+$env:E2E_CHANNEL="bundled"; npm run test:e2e  # 强制用 Playwright 自带 Chromium（CI 用）
 ```
 
-实测（`E2E_CHANNEL=chrome`，本机已装 Chrome）：
+`playwright.config.js` 的探测顺序是 Edge → Chrome → Playwright 自带 Chromium。把 Edge 放在最前是因为 Windows 11 预装它，而 `npx playwright install chromium` 在本机两次都没越过 `__dirlock`（CDN 侧失败）。CI 运行器没有系统浏览器，会自动落到 bundled，因此 workflow 里仍要先装 Chromium。
+
+实测（本机 Edge，不带任何环境变量）：
 
 ```text
-ok 1 register, upload, stream a Markdown answer and show citations (1.1s)
-ok 2 a failed stream surfaces an alert with a retry affordance (456ms)
-ok 3 an expired token during streaming returns the user to the sign-in screen (440ms)
-3 passed (12.0s)
+ok 1 [msedge] register, upload, stream a Markdown answer and show citations (1.6s)
+ok 2 [msedge] a failed stream surfaces an alert with a retry affordance (526ms)
+ok 3 [msedge] an expired token during streaming returns the user to the sign-in screen (488ms)
+3 passed (13.4s)
 ```
 
 范围说明：
@@ -277,7 +279,7 @@ ok 3 an expired token during streaming returns the user to the sign-in screen (4
 - 覆盖的是**浏览器侧**能力：真实 `fetch` + `ReadableStream` 分帧、真实 DOMPurify 净化、真实焦点与布局、真实 `localStorage` 会话。这些 jsdom 都只能模拟。
 - 不覆盖**后端**：所有 `/api/**` 由 `page.route` 返回固定响应，因此不是全栈 E2E，也不能替代对真实 uvicorn + Chroma 的验证（那条仍挂在 KF-015）。
 - 取消生成（Stop generating）没有 E2E：`route.fulfill` 一次性返回完整 body，无法在中途观察取消状态，该行为由 `App.streaming.test.js` 与 `chatStream.test.js` 覆盖。
-- 需要已安装 `@playwright/test` 与浏览器；`scripts/check.ps1 -RunE2E` 才会把它纳入门禁，默认不跑，避免无浏览器的环境整条门禁失败。
+- 需要已安装 `@playwright/test`；浏览器默认复用系统 Edge，所以本机不需要下载 Chromium。`scripts/check.ps1 -RunE2E` 才会把它纳入门禁，默认不跑，避免无浏览器的环境整条门禁失败。
 - trace 默认关闭（`E2E_TRACE=1` 打开 `retain-on-failure`）：开启时 Playwright 会持续写 screencast/network 分片，只在下次运行前清理，反复跑会让 `test-results/` 快速增长。
 
 

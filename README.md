@@ -249,15 +249,16 @@ bash scripts/check.sh
 
 The gate runs Ruff, mypy, pytest, ESLint, React tests, and a production frontend build. Individual commands are available through `backend/requirements-dev.txt` and `frontend/package.json`.
 
-Last recorded run (2026-11-24): Ruff clean, mypy 33 source files clean, pytest 139 passed, ESLint 0 warnings, Jest 7 suites / 48 tests, production build compiled, Playwright 3 browser smoke tests passed.
+Last recorded run (2026-11-24): Ruff clean, mypy 33 source files clean, pytest 139 passed, ESLint 0 warnings, Jest 7 suites / 48 tests, production build compiled, Playwright 3 browser smoke tests passed (Microsoft Edge).
 
 Browser smoke test (optional, needs a browser):
 
 ```powershell
 cd frontend
-npx playwright install chromium                  # or reuse a local browser:
-$env:E2E_CHANNEL="chrome"; npm run test:e2e      # chrome | msedge
+npm run test:e2e          # no download: reuses Edge or Chrome if present
 ```
+
+`playwright.config.js` picks an already installed Microsoft Edge first, then Google Chrome, and only falls back to Playwright's bundled Chromium — which requires `npx playwright install chromium` (about 130 MB from a CDN that is blocked or very slow on some networks). Pin a browser with `E2E_CHANNEL=msedge|chrome`, or set `E2E_CHANNEL=bundled` to force the downloaded build, which is what a CI runner without a system browser will use.
 
 It drives the real bundle in a browser with `/api/**` stubbed by `page.route`, so it needs no backend or API key. Add `-RunE2E` to `scripts/check.ps1` to include it in the gate. See `frontend/tests/e2e/chat-pipeline.spec.js`.
 
