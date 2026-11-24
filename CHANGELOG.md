@@ -39,9 +39,33 @@
 - 2026-11-22: [P1-04] 新增 `GET /api/chat/{conversation_id}`；旧 `GET /api/chat/conversation/{id}` 保留为 deprecated 兼容接口。
 - 2026-11-22: [P1-04] 新增 `CHAT_HISTORY_LIMIT` 配置，默认加载最近 20 条持久化消息用于问答上下文。
 - 2026-11-22: [P1-04] 新增会话服务与聊天路由测试，覆盖标题、消息顺序、重启恢复、404、跨文档切换、级联删除和 RAG 失败回滚。
+- 2026-11-23: [P4-06] 新增跨 Agent 共享知识库：`docs/project_overview.md`、`docs/architecture.md`、`docs/development_log.md`、`docs/current_progress.md`、`docs/known_issues.md`、`docs/important_decisions.md`，以及 WorkBuddy 入口 `CODEBUDDY.md`。
+- 2026-11-23: [P4-06] 扩展现有 `AGENTS.md`，增加跨 Agent 阅读顺序、事实状态标记、知识库维护和交接规则；保留原有工程规范。
+- 2026-11-23: [KF-001] 新增 `chunk_scope()`、`DocumentProcessor.list_chunks()`、`backend/tests/test_vector_isolation.py`（真实 ChromaDB 双租户）与 `scripts/migrate_chunk_ownership.py`（默认只读，`--backfill`/`--delete-orphans` 显式执行）。
+- 2026-11-24: [P2-04] 新增 `SourceChunk` 响应模型与 `RetrievedChunk` 检索结果；检索命中不再丢失 `filename`、`page_number`、`chunk_index` 与距离。
+- 2026-11-24: [P2-04] 新增 `SOURCE_SNIPPET_CHARS` 配置（默认 280），控制引用片段截断长度。
+- 2026-11-24: [P2-04] 前端新增引用芯片：显示文档名、页码与片段，使用 `<details>` 支持键盘展开。
+- 2026-11-24: [P2-06] 新增 `docs/adr/ADR-003-streaming-answer-protocol.md`，定稿 SSE 事件序列、错误码、断开与持久化策略、线程模型与非目标。
+- 2026-11-24: [P2-06] 新增 `POST /api/chat/stream`：`text/event-stream` 流式回答，事件为 `start`、`sources`、`token`、`error`、`close`，复用 `POST /api/chat/` 的鉴权、归属校验与 409 规则。
+- 2026-11-24: [P2-06] 新增 `backend/app/models/events.py`：五个 Pydantic 事件模型与 `to_sse()` 帧序列化，事件体可脱离服务器单测。
+- 2026-11-24: [P2-06] `RAGService` 拆出 `retrieve()`、`build_sources()`、`stream_answer()`：批量与流式共用检索、prompt 与引用编号；provider 仅在首 token 前允许回退。
+- 2026-11-24: [P2-06] 新增 `backend/tests/test_stream_events.py` 与 `test_chat_stream_router.py`，覆盖事件序列、引用一致性、落库内容、中途失败与 401/404。
+- 2026-11-24: [P1-06] 新增 `frontend/src/auth.js`：Token 读写、会话订阅、Bearer 请求头注入与 401 自动失效。
+- 2026-11-24: [P1-06] 新增 `frontend/src/AuthPanel.js` 登录/注册表单，含客户端校验、可访问的错误提示与切换模式。
+- 2026-11-24: [P1-06] 新增 `frontend/src/auth.test.js` 与 `App.test.js`：Token 持久化、请求头注入、401 失效、错误文案与登录/工作区两条渲染分支。
 
 ### Changed
 
+- 2026-11-24: [P1-06] 前端聊天与上传改用带认证的 Axios 客户端；未登录时只展示认证界面，登录后侧栏显示当前账号并支持退出。
+- 2026-11-24: [P1-06] 收到 401 时清空 Token、聊天状态与当前文档，回到登录界面并提示会话过期。
+- 2026-11-24: [P1-06] `frontend/package.json` 增加 Jest `moduleNameMapper`，把 `axios` 映射到其 CJS 构建；`axios@1.13` 的 ESM 入口在 Jest 27 下无法解析（仅影响测试，不影响浏览器构建）。
+- 2026-11-24: [P2-06] `POST /api/chat/` 与 `POST /api/chat/stream` 共用 `_prepare_chat()`，鉴权、文档归属与跨文档 409 行为完全一致；批量端点行为不变。
+- 2026-11-24: [P2-06] `ConversationService.record_exchange()` 返回已落库的助手消息，供 `close` 事件携带 `message_id`。
+- 2026-11-24: [P2-06] `frontend/nginx.conf` 为 `/api/chat/stream` 单独关闭 `proxy_buffering`/`proxy_cache`，读超时放宽到 300s。
+- 2026-11-24: **BREAKING** [P2-04] `ChatResponse.sources` 与 `ChatMessageResponse.sources` 由 `list[str]` 改为 `list[SourceChunk]`，字段为 `document_id`、`document_name`、`page`、`chunk_index`、`text_snippet`。迁移方式：读取方按对象解析（`sources[n-1]` 对应正文中的 `[n]`）；历史 `sources_json` 中的字符串仍可读取，会映射为 `document_name` 且 `document_id` 为空串。原 `"General Knowledge"` 占位改为空数组。
+- 2026-11-23: [KF-001] `DocumentProcessor.index_document()`、`search_documents()` 与 `RAGService.query()` 的 `owner_id` 为必填关键字参数；`search_documents()` 返回 `RetrievedChunk` 列表而非 `(text, distance)` 元组。
+- 2026-11-23: [KF-005] `ENVIRONMENT=production` 且未配置 `JWT_SECRET_KEY` 时应用启动即失败；`backend/.env.example` 提供开发占位密钥，根 `.env.example` 保留空值并注明生产必填。
+- 2026-11-23: [P4-06] 同步 `PROJECT_OVERVIEW.md`、`ARCHITECTURE.md`、`DEVELOPMENT_PLAN.md`、`TODO.md` 和 `README.md`：记录 S4 当前工作区状态、KF-001 跨用户向量泄漏、红门禁、前端认证缺口和环境阻塞；未把 S4 标为完成。
 - 2026-11-08: [PLAN] 将 `DEVELOPMENT_PLAN.md` 升级为 v1.1，补充企业开发工作流、六周交付物、4 周止损线、求职证据矩阵、量化验收指标和范围控制策略。
 - 2026-11-09: [P0-03] 后端模型名、温度、检索数量、阈值、分块参数、上传目录和 Chroma 路径改为配置驱动。
 - 2026-11-09: [P0-04] `DocumentProcessor` 和 `RAGService` 改为惰性初始化，导入应用不再立即创建向量库或模型客户端。
@@ -75,6 +99,12 @@
 
 ### Fixed
 
+- 2026-11-24: [KF-011] 前端上传只接受 `.pdf`/`.docx`，与后端 415 规则一致，不再先放行 `.doc` 再由后端拒绝。
+- 2026-11-24: [P2-04] 修复检索结果无法定位来源的问题；`[n]` 与 `sources` 同源生成，重复 chunk 去重后再编号，DOCX 缺页码保持 `null`。
+- 2026-11-24: [P2-04] 修复历史会话 `sources_json` 只含字符串时无法构造结构化引用的问题，读取时兼容映射。
+- 2026-11-23: [KF-003] 修复 `routers/chat.py` 与 `tests/test_chat_router.py` 的导入排序；修复两个因 `user`/`owner_id` 参数未同步而失败的用例，重启场景改为重开会话取回同一用户。
+- 2026-11-23: [KF-001] 删除 `RAGService._filter_results` 中不可达的 generic query 分支（`results` 非空必然提前返回），并移除随之失效的 `STOP_WORDS`；修正 `docs/known_issues.md` 对该分支的误判。
+- 2026-11-23: [docs] 修正 `db/models.py` 顶部 docstring 中“Users 尚未实现”的过期描述。
 - 2026-11-09: [P0-03] 修复 `ChatResponse.sources` 可变默认值，改用 `Field(default_factory=list)`。
 - 2026-11-09: [P0-04] 移除后端核心链路的 `print`、裸 `except` 和客户端异常详情泄露。
 - 2026-11-09: [P0-03] 修复上传目录依赖进程工作目录的问题，改用配置路径。
@@ -100,6 +130,7 @@
 
 ### Security
 
+- 2026-11-24: [P1-06] 访问令牌存于 `localStorage`（`knowflow.access_token`），刷新后可恢复会话；代价是 XSS 可读取令牌。未改用 HttpOnly Cookie 的原因与复审条件见 `docs/important_decisions.md` 的 AUTH-002。
 - 2026-11-09: [P1-06 部分] 上传文件名使用 basename 归一化，磁盘文件名改为 UUID，避免直接拼接用户文件名。
 - 2026-11-09: [P1-06 部分] 上传写入过程执行 `MAX_UPLOAD_SIZE_MB` 限制，超限返回 413 并清理部分文件。
 - 2026-11-09: [P0-04] 聊天与文档处理异常只返回通用错误，详细异常仅写服务端日志。
@@ -137,6 +168,17 @@
 - 2026-11-22: [P1-04] 后端门禁：Ruff 无告警、mypy 26 个文件无错、pytest 64 passed。
 - 2026-11-22: [P1-04] 路由测试先因内存会话和无历史接口失败；实现后通过，重建数据库连接仍可读取同一会话的两条消息。
 - 2026-11-22: [P1-04] `scripts/check.ps1` 完整执行退出码 0：Ruff 无告警、mypy 26 个文件无错、pytest 64 passed、ESLint 0 告警、Jest 5 passed、前端生产构建成功。
+- 2026-11-23: [P4-06] 当前 Markdown 链接校验通过：检查 14 个根目录/知识库 Markdown 文件和 2 个 ADR 文件，所有相对链接均存在；`git diff --check` 无输出。
+- 2026-11-23: [P4-06] 当前代码质量快照：Ruff 2 个 I001 失败、mypy 31 个 source files 通过、pytest 72 passed / 2 failed；前端 ESLint 通过、Jest 5 passed、生产构建成功。Docker、真实模型和 Playwright 未运行。
+- 2026-11-23: [KF-001/KF-003/KF-005] 后端门禁转绿：`ruff check backend` 通过、`mypy backend/app` 31 个文件无错、`pytest` 85 passed；本机需 `--basetemp=E:/KnowFlowAi/.pytest_tmp`，否则默认临时目录不可写导致收集期 ERROR。
+- 2026-11-23: [KF-001] 真实 ChromaDB 双租户回归：A 带/不带 `document_id` 均检索不到 B 的文本；A 指定 B 的 `document_id` 返回空列表；fallback 仅返回本人 chunk。
+- 2026-11-23: [KF-001] `scripts/migrate_chunk_ownership.py` 只读审计本机向量库：2 条 chunk 无 `owner_id` 且注册表无对应行（孤儿），迁移脚本报告但不删除。
+- 2026-11-24: [P2-04] 后端门禁：`ruff check backend` 通过、`mypy backend/app` 31 个文件无错、`pytest` 93 passed。
+- 2026-11-24: [P2-04] 前端门禁：`npm run lint` 退出码 0、`npm test -- --watchAll=false` 5 passed、`npm run build` 成功。
+- 2026-11-24: [P2-04] 测试覆盖：编号与 sources 对齐、去重后只引用一次、DOCX 页码为 `null`、片段按配置截断、无来源返回空数组、旧字符串来源兼容。
+- 2026-11-24: [P1-06] 前端门禁：`npm run lint` 0 告警、`npm test -- --watchAll=false` 19 passed、`npm run build` 成功。
+- 2026-11-24: [P1-06] 真实 uvicorn 冒烟（独立临时库与向量目录，未触碰开发数据）：注册 201 → 无令牌访问 401 → 带令牌 200 → 重复注册 409 → 错误密码 401 → 登录 200 → 聊天 200 → 伪造令牌 401。
+- 2026-11-24: [P1-06] 后端门禁复跑：`ruff`/`mypy` 无问题，`pytest` 113 passed（JUnit 报告 `errors=0 failures=0`）。本机 `.pytest_cache` 写入被拒，需加 `-p no:cacheprovider` 才能得到完整汇总行。
 
 ## 变更记录规则
 

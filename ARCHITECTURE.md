@@ -1,8 +1,8 @@
 # KnowFlow AI 技术架构
 
-> 文档状态: 执行中 | 最后更新: 2026-11-22 | 说明: 本文档区分“当前实现”“已验证结果”和“目标架构”
+> 文档状态: 执行中 | 最后更新: 2026-11-23 | 说明: 本文档区分“当前实现”“已验证结果”和“目标架构”
 
-当前实现已完成部分 P0 工程治理、S1 页级解析分块与 S2 文档注册表；Docker 运行和外部模型调用仍需单独验证。
+当前已提交实现包含 P0 基础治理、S1 页级解析分块、S2 文档注册表和 S3 会话持久化；当前工作区还有未提交的 S4 JWT、所有权、上传校验和限流。S4 尚未通过质量门禁，且 Chroma 检索没有用户边界，不能按多用户安全演示。详细当前拓扑与风险见 [docs/architecture.md](docs/architecture.md) 和 [docs/known_issues.md](docs/known_issues.md)。
 
 ## 1. 架构目标
 
@@ -21,6 +21,8 @@
 flowchart LR
     U[Browser] --> R[React SPA]
     R -->|Axios| A[FastAPI]
+    A --> AUTH[Auth Router / Current User]
+    AUTH --> DB[(SQLite)]
     A --> C[Chat Router]
     A --> D[Document Router]
     C --> CS[Conversation Service]
@@ -44,6 +46,7 @@ flowchart LR
 |---|---|
 | React SPA | 上传文档、发送消息、展示对话、保存当前 conversation/document ID |
 | FastAPI | 暴露上传、聊天、会话与健康检查 API |
+| Auth Router / Current User | 注册、登录、JWT 校验和请求用户注入；当前工作区未验收 |
 | Document Service | 文档注册表状态机、分页查询、删除级联与重建索引编排 |
 | Document Processor | 按页解析、分块、向量生成、Chroma 写入与删除 |
 | RAG Service | 查询预处理、检索、上下文拼装、LLM 调用与回答返回 |
@@ -56,10 +59,10 @@ flowchart LR
 
 ### 2.2 基线主要结构问题
 
-- API 仍无认证和限流；MIME 校验与完整上传安全基线属于 P1-06。
+- 当前工作区已有 JWT、上传四道校验和单进程限流，但尚未通过门禁、配置示例、迁移和前端认证未收口。
 - 上传与索引仍同步执行，P1-05 完成前大文档会占用请求线程。
 - Chroma 距离度量和 embedding 模型版本尚未治理，属于 P1-07。
-- 当前只对文件名做 basename 归一化并使用 UUID 存储名；MIME 与内容检查仍待补齐。
+- Chroma chunk 没有 `owner_id`，不带 `document_id` 的聊天可能跨用户检索，见 KF-001。
 
 S2（2026-11-22）已新增文档注册表与生命周期接口，具体实现见 2.7。
 
@@ -73,10 +76,10 @@ S2（2026-11-22）已新增文档注册表与生命周期接口，具体实现�
 
 - DOCX 的表格文本尚未提取，段落以外的内容会丢失（见 TODO 技术债）。
 - DOCX 没有分页信息，其 chunk metadata 不含 `page_number`，前端引用需显示为未知页码。
-- API 仍无认证和限流；MIME 校验与完整上传安全基线属于 P1-06。
+- S4 的配置示例、旧数据库迁移、前端认证、向量用户隔离和完整回归测试仍未完成。
 - 上传与索引仍同步执行，P1-05 完成前大文档会占用请求线程。
 - Chroma 距离度量和 embedding 模型版本尚未治理，属于 P1-07。
-- 当前只对文件名做 basename 归一化并使用 UUID 存储名；MIME 与内容检查仍待补齐。
+- 零向量回退仍会静默降低检索质量，和 ADR-001 的要求不一致。
 
 ### 2.3 P0 工程治理实现状态（2026-11-19）
 
@@ -154,6 +157,18 @@ uvicorn 在 Windows 上默认使用 `ProactorEventLoop`。部分 Windows 主机�
 | 上下文窗口 | `CHAT_HISTORY_LIMIT` 控制加载消息数，默认 20 | 最近历史截取测试通过 |
 | 一致性 | RAG 失败时回滚新会话；会话一旦绑定文档不可切换到另一文档 | 失败回滚与 409 测试通过 |
 | 级联删除 | 删除文档时通过 SQLite 外键与 ORM 关系清理会话和消息 | SQLite `PRAGMA foreign_keys=ON` 下测试通过 |
+
+### 2.9 S4 认证与上传安全（当前工作区，未验收）
+
+| 能力 | 当前工作区实现 | 验收状态 |
+|---|---|---|
+| 用户与认证 | `users` 表、注册/登录、scrypt 密码哈希、HS256 JWT、Bearer 依赖 | 未验收；JWT 示例配置缺失，前端无认证 |
+| 关系数据所有权 | 文档与会话按 `owner_id` 过滤，越权 404 | 覆盖部分路径；旧库无迁移 |
+| 上传安全 | 扩展名、MIME、magic bytes、大小、UUID 文件名和失败清理 | 有测试，但完整门禁未绿 |
+| 限流 | 登录/注册按 IP、上传按用户，内存滑动窗口 | 不跨 worker，无可信代理策略 |
+| 向量所有权 | Chroma chunk 仍无 `owner_id` | 未实现，KF-001 阻断 |
+
+2026-11-23 后端实测：Ruff 2 个导入顺序错误，pytest 72 passed / 2 failed，mypy 通过。S4 不得标记为 Done。
 
 ## 3. 目标架构
 
@@ -331,12 +346,13 @@ jobs(id, document_id, type, status, progress, error, created_at, finished_at)
 |---|---|---|---|
 | [ADR-001](docs/adr/ADR-001-vector-store-and-retrieval-stack.md) | 向量库与检索栈选型：Chroma + cosine，不引入 FAISS/LangChain | Accepted 2026-11-21 | P1-07、P2-02 |
 | ADR-002 | 混合检索与重排策略 | 待写 | P2-02、P2-03 |
-| ADR-003 | 流式回答协议 | 待写 | P2-06 |
+| [ADR-003](docs/adr/ADR-003-streaming-answer-protocol.md) | 流式回答协议 | Accepted 2026-11-24 | P2-06 |
 | [ADR-004](docs/adr/ADR-004-document-conversation-data-model.md) | 文档、会话与用户数据模型 | Accepted 2026-11-22 | P1-03、P1-04 |
 | ADR-005 | 后台任务队列选型 | 待写 | P1-05 |
 | ADR-006 | 对象存储与文档安全 | 待写 | P1-06、P4-01 |
 
 新增决策往后追加编号，不复用已废弃编号；完整交付计划见 `DEVELOPMENT_PLAN.md` 1.4。
+当前工作区的临时取舍和未决问题见 [docs/important_decisions.md](docs/important_decisions.md)，不能用它替代正式 ADR。
 
 ## 10. 维护规则
 

@@ -4,13 +4,14 @@ KnowFlow AI is a full-stack document question-answering application built with F
 
 ## Current Status
 
-- Phase 0 (repository governance and runnable baseline) is in progress.
-- The backend quality gate runs green locally: Ruff, mypy, and 23 pytest cases.
-- The frontend quality gate runs green locally: ESLint, 5 Jest cases, and a production build.
-- The API has been smoke-tested against a live server: `/api/health`, `/`, upload suffix validation, chat error masking, and structured request logs with request ID, status, and latency.
-- Docker Compose and the Nginx `/api` proxy are still configuration-only, because Docker is not installed in the current environment.
+- Phase 0 (repository governance and runnable baseline) is still in progress.
+- S1 page parsing, S2 document registry, and S3 conversation persistence are committed through `b9aa0cb`.
+- S4 authentication, ownership, upload validation, and rate limiting exist only in the uncommitted working tree. They are not accepted and `P1-06` is not Done.
+- The current backend quality gate is red: Ruff has 2 import-order errors and pytest has 72 passed / 2 failed. mypy passes.
+- The frontend has no login, registration, or Bearer-token injection, so protected upload and chat requests return 401 in the browser.
+- Docker Compose, the Nginx `/api` proxy, and real-model Q&A remain unverified because Docker and API keys are unavailable.
 
-See [DEVELOPMENT_PLAN.md](DEVELOPMENT_PLAN.md) for the task-level status and acceptance criteria.
+The critical current risk is cross-user vector retrieval: Chroma chunks do not carry `owner_id`, and chats without `document_id` can search the whole collection. See [docs/known_issues.md](docs/known_issues.md) KF-001, [docs/current_progress.md](docs/current_progress.md), and [DEVELOPMENT_PLAN.md](DEVELOPMENT_PLAN.md).
 
 ## Architecture
 
@@ -19,24 +20,30 @@ flowchart LR
     U[Browser] --> N[Nginx or React Dev Server]
     N --> FE[React SPA]
     N -->|/api| API[FastAPI]
+    API --> AUTH[Auth / Current User Dependency]
     API --> D[Document Router]
     API --> C[Chat Router]
+    AUTH --> DB[(SQLite)]
+    D --> DS[Document Service]
     D --> P[Document Processor]
+    C --> CS[Conversation Service]
+    CS --> DB
+    C --> R[RAG Service]
+    DS --> P
     P --> E[Embedding Provider]
     P --> V[(ChromaDB)]
-    C --> R[RAG Service]
     R --> V
     R --> L[Gemini or OpenAI]
 ```
 
-The current baseline keeps conversations in memory and performs indexing synchronously. Persistence, background jobs, page-accurate citations, authentication, and retrieval evaluation are planned in later phases. Detailed boundaries and target architecture are documented in [ARCHITECTURE.md](ARCHITECTURE.md).
+S2 persists document metadata in SQLite, S3 persists conversations and messages, and the current working tree adds JWT and SQL ownership filters. The working tree is not yet accepted: Chroma retrieval is not user-scoped, the frontend does not send a token, indexing remains synchronous, and citations are still plain strings. Detailed current and target boundaries are documented in [ARCHITECTURE.md](ARCHITECTURE.md), [docs/architecture.md](docs/architecture.md), and [docs/important_decisions.md](docs/important_decisions.md).
 
 ## Repository Layout
 
 ```text
 backend/             FastAPI application and pytest tests
 frontend/            React application and Nginx configuration
-docs/                Baseline notes and screenshots
+docs/                Current knowledge base, ADRs, historical baseline notes, and screenshots
 scripts/             Local quality-gate scripts
 PROJECT_OVERVIEW.md  Product scope and success criteria
 ARCHITECTURE.md      Current and target architecture
@@ -44,7 +51,10 @@ DEVELOPMENT_PLAN.md  Phased tasks, acceptance criteria, and progress
 TODO.md              Current executable work
 CHANGELOG.md         Factual change history
 AGENTS.md            Engineering and AI-agent conventions
+CODEBUDDY.md         WorkBuddy and cross-agent handoff guide
 ```
+
+The `docs/` directory contains both current cross-agent knowledge-base files and the old `docs/baseline/` materials. Treat `docs/project_overview.md`, `docs/architecture.md`, and the source code as current; `docs/baseline/` is historical context.
 
 ## Quick Start
 
@@ -73,6 +83,19 @@ cd backend
 ```
 
 The API is available at `http://127.0.0.1:8000` and Swagger UI at `http://127.0.0.1:8000/docs`.
+
+Authentication is configured through `JWT_SECRET_KEY`, which now ships in both example files.
+
+- `backend/.env.example` carries a **development-only placeholder** so a fresh checkout can register and log in immediately. Replace it before exposing the API.
+- `.env.example` (Docker/Compose) leaves it empty on purpose: when `ENVIRONMENT=production` the API refuses to start without a secret of at least 32 characters, instead of booting and answering `503` from every protected route.
+
+Generate a real secret:
+
+```powershell
+python -c "import secrets; print(secrets.token_urlsafe(48))"
+```
+
+The frontend still does not send a Bearer token, so the browser flow remains incomplete (`KF-002`).
 
 ### 2. Frontend
 
@@ -156,7 +179,13 @@ The backend uses `pydantic-settings`. Local development reads `backend/.env`; Do
 | `DEFAULT_SEARCH_RESULTS` | General retrieval limit | `8` |
 | `QUESTION_SEARCH_RESULTS` | Question retrieval limit | `12` |
 | `BROAD_SEARCH_RESULTS` | Summary and quiz retrieval limit | `15` |
+| `SOURCE_SNIPPET_CHARS` | Characters kept per citation snippet | `280` |
 | `CHAT_HISTORY_LIMIT` | Maximum persisted messages loaded for chat context | `20` |
+| `JWT_SECRET_KEY` | JWT signing secret, at least 32 characters; required when `ENVIRONMENT=production` | dev placeholder in `backend/.env.example`, empty for Docker |
+| `JWT_EXPIRE_MINUTES` | Access-token lifetime in minutes | `60` |
+| `AUTH_RATE_LIMIT_PER_MINUTE` | Login/register requests per client per minute | `10` |
+| `UPLOAD_RATE_LIMIT_PER_MINUTE` | Uploads per authenticated user per minute | `30` |
+| `CORS_ALLOW_CREDENTIALS` | Whether CORS credentials are enabled | `true` |
 
 `REACT_APP_API_BASE_URL` is optional. Leave it empty when the SPA and API share an origin through Nginx.
 
@@ -168,16 +197,23 @@ Do not commit `.env`, provider keys, uploads, Chroma data, or local model caches
 
 | Method | Endpoint | Current behavior |
 |---|---|---|
+| `POST` | `/api/auth/register` | Create a user and return a JWT; current working tree only |
+| `POST` | `/api/auth/login` | Validate credentials and return a JWT; current working tree only |
 | `GET` | `/api/health` | Health check with request ID header |
-| `POST` | `/api/documents/upload` | Validate, store, and synchronously index one document |
-| `GET` | `/api/documents` | Paginated document registry, newest first |
-| `GET` | `/api/documents/{id}` | Document metadata and indexing status |
-| `DELETE` | `/api/documents/{id}` | Delete registry row, vector chunks, and stored file |
-| `POST` | `/api/documents/{id}/reindex` | Rebuild vector chunks for an existing document |
-| `GET` | `/api/documents/list` | Deprecated compatibility alias for `GET /api/documents` |
-| `POST` | `/api/chat/` | Retrieve context and generate an answer |
-| `GET` | `/api/chat/{id}` | Return a persisted conversation and ordered messages |
-| `GET` | `/api/chat/conversation/{id}` | Deprecated compatibility alias for conversation history |
+| `POST` | `/api/documents/upload` | Requires Bearer auth; validates, stores, and synchronously indexes one document |
+| `GET` | `/api/documents` | Requires Bearer auth; returns the current user's paginated documents, newest first |
+| `GET` | `/api/documents/{id}` | Requires Bearer auth; returns owned document metadata and indexing status |
+| `DELETE` | `/api/documents/{id}` | Requires Bearer auth; deletes owned registry row, vector chunks, and stored file |
+| `POST` | `/api/documents/{id}/reindex` | Requires Bearer auth; rebuilds vector chunks for an owned document |
+| `GET` | `/api/documents/list` | Deprecated compatibility alias; requires Bearer auth |
+| `POST` | `/api/chat/` | Requires Bearer auth; retrieve context and generate an answer |
+| `POST` | `/api/chat/stream` | Requires Bearer auth; same answer as SSE (`start`, `sources`, `token`, `error`, `close`) |
+| `GET` | `/api/chat/{id}` | Requires Bearer auth; return an owned persisted conversation |
+| `GET` | `/api/chat/conversation/{id}` | Deprecated compatibility alias; requires Bearer auth |
+
+Streaming uses the protocol in [ADR-003](docs/adr/ADR-003-streaming-answer-protocol.md). `EventSource` cannot send an `Authorization` header or a JSON body, so browser code must use `fetch` with a streaming body reader; the SPA does not consume the endpoint yet (P3-02). Behind Nginx, `/api/chat/stream` needs `proxy_buffering off`, which `frontend/nginx.conf` already configures.
+
+The React SPA signs in through the two `/api/auth` endpoints, stores the bearer token in `localStorage` under `knowflow.access_token`, and attaches it to every API call through `frontend/src/auth.js`. A `401` on an authenticated request clears the session and returns to the sign-in screen. The storage trade-off and its review triggers are recorded in [docs/important_decisions.md](docs/important_decisions.md) (AUTH-002).
 
 Supported upload suffixes are `.pdf` and `.docx`. Legacy `.doc` files return `415` and must be converted before upload.
 
@@ -197,6 +233,8 @@ bash scripts/check.sh
 
 The gate runs Ruff, mypy, pytest, ESLint, React tests, and a production frontend build. Individual commands are available through `backend/requirements-dev.txt` and `frontend/package.json`.
 
+The gate is currently red on the existing working tree. On 2026-11-23, Ruff reported 2 import-order errors and pytest reported 72 passed / 2 failed; mypy, frontend ESLint, 5 Jest tests, and the production build passed. Do not describe this snapshot as green.
+
 ## Sample Documents
 
 Generate reproducible fixtures for the upload and retrieval path:
@@ -214,7 +252,8 @@ curl.exe -X POST http://127.0.0.1:8000/api/documents/upload -F "file=@backend/sa
 ## Known Limitations
 
 - Upload and indexing run synchronously and can block a request for large files.
-- There is no authentication, authorization, or rate limiting yet.
+- Authentication and ownership are partially implemented in the uncommitted working tree, but configuration, frontend integration, migration, and the quality gate are unfinished.
+- Chroma chunks do not include `owner_id`; chats without `document_id` can search the global collection and leak another user's text. See KF-001.
 - The vector-store distance metric and embedding model version are not yet governed.
 - Docker Compose and the Nginx `/api` proxy remain unverified because Docker is not installed in the current environment.
 - Without `sentence-transformers` installed, embeddings fall back to zero-filled vectors, so retrieval exercises the pipeline but returns chunks in insertion order rather than by semantic rank.
@@ -229,6 +268,13 @@ curl.exe -X POST http://127.0.0.1:8000/api/documents/upload -F "file=@backend/sa
 - [TODO.md](TODO.md)
 - [CHANGELOG.md](CHANGELOG.md)
 - [AGENTS.md](AGENTS.md)
+- [CODEBUDDY.md](CODEBUDDY.md)
+- [docs/project_overview.md](docs/project_overview.md)
+- [docs/architecture.md](docs/architecture.md)
+- [docs/development_log.md](docs/development_log.md)
+- [docs/current_progress.md](docs/current_progress.md)
+- [docs/known_issues.md](docs/known_issues.md)
+- [docs/important_decisions.md](docs/important_decisions.md)
 - [REDEVELOPMENT_PLAN.md](REDEVELOPMENT_PLAN.md)
 
 ## License

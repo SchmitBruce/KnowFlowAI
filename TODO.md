@@ -1,14 +1,22 @@
 # TODO
 
-> 最后更新: 2026-11-22 | 当前阶段: Phase 0 收尾 + Phase 1 切片 S4 | 完整计划见 [DEVELOPMENT_PLAN.md](DEVELOPMENT_PLAN.md)
+> 最后更新: 2026-11-24 | 当前阶段: Phase 1 收尾（S4/KF-004） + Phase 2 P2-04/P2-06 已完成 | 完整计划见 [DEVELOPMENT_PLAN.md](DEVELOPMENT_PLAN.md)
 
 本文档只维护“现在可以执行的任务”。已完成事项和验证结果见 `CHANGELOG.md`，验收标准与切片顺序见开发计划 19 节。
 
-## 现在就开始（S3 已完成，从 S4 继续）
+## 现在就开始
 
-S1（P1-01、P1-02）、S2（P1-03）与 S3（P1-04）已于 2026-11-22 完成，验证记录见 `CHANGELOG.md`。当前可执行任务从 S4 开始。
+S1/S2/S3 已完成；2026-11-23 收口 KF-001、KF-003、KF-005；2026-11-24 完成 P2-04 结构化引用、P2-06 SSE 流式回答与 KF-002 前端认证。下一项最高优先级是 KF-004（旧库迁移策略），之后才能宣布 S4 完成。
 
-- [ ] S4 / P1-06：上传四道校验（扩展名、MIME、magic bytes、大小）、JWT 认证、CORS 收敛与限流。
+- [x] S4 / P1-06 / KF-002：前端已实现注册、登录、Bearer 注入、401 清理与错误提示；19 个前端用例 + 真实 uvicorn 冒烟通过。
+- [ ] S4 / P1-06 / KF-004：选择旧数据库迁移或明确开发库重建策略，并写入决策文档。
+- [ ] P3-02：前端用 `fetch` + `ReadableStream` 消费 `POST /api/chat/stream`，并补 Markdown 渲染（渲染前必须净化或禁用原始 HTML，见 AUTH-002）。
+- [ ] P4-05：`PROJECT_REVIEW.md` 式分级自评与 `INSTRUCTION.md` 式零基础上手文档。
+- [x] S4 / KF-001：chunk 写 `owner_id`，检索与 fallback 强制按 owner 过滤，双用户回归测试与迁移脚本已完成。
+- [x] S4 / KF-003：Ruff 导入排序与两处旧工厂签名已修复，门禁恢复全绿。
+- [x] S4 / KF-005：`JWT_SECRET_KEY` 与限流配置进入示例；生产缺密钥启动即失败。
+- [x] P2-04：`sources` 升级为 `SourceChunk`，`[n]` 与数组对齐，前端引用芯片可展开。
+- [x] P2-06：ADR-003 已接受；`POST /api/chat/stream` 事件序列有单测，断开时部分答案落库。前端 SSE 消费归 P3-02。
 - [ ] S5 / P1-05：先写 ADR-005，再把解析与索引移出请求线程，提供 `/api/jobs/{id}` 进度查询。
 - [ ] S6 / P1-07：按 ADR-001 落地 cosine 显式配置、`embedding_model` 与 `embedding_dim` 记录、跨模型查询拒绝。
 - [ ] S7 / P2-01：建立 golden set，把 recall@5 与 MRR 基线写入 `docs/evaluation/`。
@@ -35,6 +43,8 @@ S1（P1-01、P1-02）、S2（P1-03）与 S3（P1-04）已于 2026-11-22 完成�
 - [ ] `GET /api/documents/list` 已标记 deprecated，需在兼容期结束后删除并确认前端与文档不再引用。
 - [ ] `GET /api/chat/conversation/{id}` 已标记 deprecated，需在兼容期结束后删除并确认前端与文档不再引用。
 - [ ] `services/document_processor.py` 与 `services/rag_service.py` 职责过重，按 `ARCHITECTURE.md` 3.2 的模块边界拆分。
+- [ ] 流式端点没有心跳帧，长静默回答依赖 Nginx `proxy_read_timeout`；需要时再补 keepalive。
+- [ ] `POST /api/chat/`（批量）仍在事件循环内同步调用 RAG，流式端点已改造，批量端点待一并移入线程池。
 
 ## 环境注意事项
 

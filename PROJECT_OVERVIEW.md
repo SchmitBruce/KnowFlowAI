@@ -1,13 +1,17 @@
 # KnowFlow AI 项目总览
 
-> 文档状态: 执行中 | 最后更新: 2026-11-22 | 当前阶段: Phase 0 收尾 + Phase 1 持久化切片 S4
+> 文档状态: 执行中 | 最后更新: 2026-11-23 | 当前阶段: Phase 0 收尾 + Phase 1 切片 S4（In Progress）
 
 ## 0. 当前结论
 
 - 原始开源项目已经迁入 `backend/`、`frontend/`、`docs/` 和根目录部署文件。
-- S1 已完成页级解析与分块；S2 已完成 SQLAlchemy 文档注册表、列表、详情、删除和重建索引。
-- 后端 Ruff、mypy、pytest 与前端的 ESLint、Jest、构建均已运行；Docker 与有 Key 模型问答仍受当前环境阻塞。
-- S3 已完成会话与消息持久化，服务重启后可恢复历史；下一条主线是上传安全、认证与限流（S4）。
+- S1 页级解析、S2 文档注册表和 S3 会话持久化已经进入提交 `b9aa0cb`。
+- S4 的 JWT、用户所有权、上传校验和限流只存在于当前工作区，尚未提交、尚未通过质量门禁，不能标记 `P1-06 Done`。
+- 2026-11-23 实测：Ruff 2 个导入顺序错误，pytest 72 passed / 2 failed；mypy、前端 ESLint、5 个 Jest 用例和前端构建通过。
+- 当前最高安全风险是 `KF-001`：Chroma chunk 没有 `owner_id`，不带 `document_id` 的聊天可能检索其他用户文档。
+- Docker/Nginx 和有 Key 模型问答仍受环境阻塞；浏览器端尚未接入认证，上传和聊天会收到 401。
+
+完整的当前状态、证据和交接顺序见 [docs/project_overview.md](docs/project_overview.md) 与 [docs/current_progress.md](docs/current_progress.md)。
 
 ## 1. 项目定位
 
@@ -55,12 +59,14 @@ KnowFlow AI 通过文档解析、块级向量化、相关片段检索和大模�
 
 ## 5. 当前仓库状态
 
-截至 2026-11-22：
+截至 2026-11-23：
 
-- 仓库已有可运行的 Python 与前端依赖环境，分支为 `codex/p0-verification`。
-- 文档解析注册表、页级分块和 SQLAlchemy 文档注册表已实现，文档主数据默认写入 `backend/data/knowflow.db`。
-- 上传、文档生命周期、会话/消息持久化与离线问答已有自动化测试；会话和消息与文档共用 SQLite 注册表。
+- 当前分支为 `codex/p0-verification`，已提交 HEAD 为 `b9aa0cb`；工作区包含未提交的 S4 实现、测试和文档改动。
+- 文档解析注册表、页级分块、SQLAlchemy 文档注册表和会话/消息持久化已提交，文档主数据默认写入 `backend/data/knowflow.db`。
+- 当前工作区已有 JWT、用户所有权、上传四道校验和单进程限流代码，但配置示例、数据库迁移、前端认证和门禁尚未收口。
+- 浏览器端没有登录、注册或 Bearer Token 注入；后端受保护接口会返回 401。
 - Docker 未安装，容器启动与 Nginx `/api` 代理仍未运行验证；无可用 Gemini/OpenAI Key，有 Key 问答仍未验证。
+- 跨 Agent 交接入口见 [CODEBUDDY.md](CODEBUDDY.md)、[docs/project_overview.md](docs/project_overview.md) 和 [docs/current_progress.md](docs/current_progress.md)。
 
 ## 6. 成功标准
 
@@ -110,6 +116,13 @@ KnowFlow AI 通过文档解析、块级向量化、相关片段检索和大模�
 - [CHANGELOG.md](CHANGELOG.md): 仓库变更记录。
 - [AGENTS.md](AGENTS.md): AI 编码规范与项目协作约定。
 - [REDEVELOPMENT_PLAN.md](REDEVELOPMENT_PLAN.md): 二次开发详细方案与背景资料。
+- [CODEBUDDY.md](CODEBUDDY.md): WorkBuddy 与新 Agent 的接手入口、当前阻断和禁止事项。
+- [docs/project_overview.md](docs/project_overview.md): 跨 Agent 项目总览与能力边界。
+- [docs/architecture.md](docs/architecture.md): 当前实现架构、信任边界和数据流。
+- [docs/current_progress.md](docs/current_progress.md): 当前 Git 状态、质量基线和下一片任务。
+- [docs/known_issues.md](docs/known_issues.md): 已确认问题和风险分级。
+- [docs/important_decisions.md](docs/important_decisions.md): 已接受决策、临时实现和未决取舍。
+- [docs/development_log.md](docs/development_log.md): 需求演进、历史提交和证据限制。
 
 ## 9. 维护规则
 

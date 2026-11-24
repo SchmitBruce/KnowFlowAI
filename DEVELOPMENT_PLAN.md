@@ -1,6 +1,6 @@
 # KnowFlow AI 开发计划与进度
 
-> 文档状态: 执行中 | 最后更新: 2026-11-22 | 当前阶段: Phase 0 收尾 + Phase 1 持久化（S3 已完成，下一片 S4）
+> 文档状态: 执行中 | 最后更新: 2026-11-23 | 当前阶段: Phase 0 收尾 + Phase 1 安全切片 S4（In Progress）
 > 计划版本: v1.2 | 执行周期: 6 周（单人全职，2026-11-21 重新基线） | 定位: 企业工程实践 + 求职作品集
 
 ## 1. 计划使用方式
@@ -73,7 +73,7 @@
 |---|---|---|---|
 | [ADR-001](docs/adr/ADR-001-vector-store-and-retrieval-stack.md) | 向量库与检索栈选型：Chroma + cosine，不引入 FAISS/LangChain | P1-07、P2-02 | Accepted（2026-11-21） |
 | ADR-002 | 混合检索与重排策略 | P2-02、P2-03 | 待写，进入 P2 前完成 |
-| ADR-003 | 流式回答协议 | P2-06 | 待写，实现前完成 |
+| [ADR-003](docs/adr/ADR-003-streaming-answer-protocol.md) | 流式回答协议 | P2-06 | Accepted（2026-11-24） |
 | [ADR-004](docs/adr/ADR-004-document-conversation-data-model.md) | 文档、会话与用户数据模型 | P1-03、P1-04 | Accepted（2026-11-22） |
 | ADR-005 | 后台任务队列选型 | P1-05 | 待写，S5 实现前完成 |
 | ADR-006 | 对象存储与文档安全 | P1-06、P4-01 | 待写 |
@@ -91,12 +91,14 @@ ADR 编号沿用 `ARCHITECTURE.md` 9 的预留顺序，新增决策往后追加�
 | 配置与日志治理 | Done | pydantic-settings 与 request-id 访问日志 2026-11-19 实测通过 |
 | 前端与反向代理 | In Progress | API 地址已外置，Jest 5 例与生产构建通过；Nginx `/api` 仍缺 Docker 验证 |
 | 可运行基线 | In Progress | 后端实测启动，离线主链路跑通；有 Key 问答缺密钥未验证 |
-| 自动化测试 | In Progress | 后端 pytest 64 例、前端 Jest 5 例实测通过；E2E 尚未建立 |
+| 自动化测试 | In Progress | 2026-11-24 后端 93 passed、Ruff 0 错、mypy 31 文件通过；前端 ESLint/Jest 5/构建通过；E2E 尚未建立 |
+| 结构化引用 | Done | P2-04：`SourceChunk`、`[n]` 对齐、引用芯片，2026-11-24 门禁 93 passed |
 | 容器部署 | Blocked | Compose 与启动链路已修复；本机未安装 Docker |
 | 参考模板对照 | Done | `pdf-chat-main` 只读分析完成，借鉴项已映射到任务 ID，见 1.3 与 ADR-001 |
 | 页级解析与分块 | Done | S1 重构完成：解析器注册表 + 按页分块 + 页码回归测试，2026-11-22 门禁全绿 |
 | 文档注册表 | Done | S2 完成：SQLAlchemy 文档表、分页 list/get/delete/reindex、状态机与级联删除，2026-11-22 后端门禁全绿 |
 | 会话持久化 | Done | S3 完成：会话/消息落库、标题生成、最近历史、重启恢复与级联删除，2026-11-22 后端测试通过 |
+| 跨 Agent 知识库 | Done | P4-06 文档层完成：六份 `docs/*.md`、`CODEBUDDY.md`、`AGENTS.md` 和根目录状态文档；S4 实现仍未验收 |
 
 ## 3. 阶段路线图
 
@@ -131,7 +133,7 @@ ADR 编号沿用 `ARCHITECTURE.md` 9 的预留顺序，新增决策往后追加�
 | P1-03 | 文档注册表与 list/delete/reindex | P0 | Done | 文档表 + 三态 status + `error_message` + 分页；删除级联清理 DB、Chroma 与磁盘（见 5.1） |
 | P1-04 | 会话与消息持久化 | P0 | Done | 会话与消息落库；重启后可恢复；首条消息自动生成标题（见 5.1） |
 | P1-05 | 上传与索引任务异步化 | P0 | Todo | 上传立即返回 job，后台解析入库；`/api/jobs/{id}` 可查进度（见 5.1） |
-| P1-06 | 认证、限流、MIME 与文件名安全 | P0 | Todo | 扩展名、MIME、magic bytes、大小四道校验；未授权 401；安全回归测试通过（见 5.1） |
+| P1-06 | 认证、限流、MIME 与文件名安全 | P0 | In Progress | 认证、上传校验、限流与前端认证已落地；仅剩数据库迁移（KF-004）未完成，因此不标 Done |
 | P1-07 | Chroma 距离度量与模型版本治理 | P0 | Todo | cosine 显式配置，跨模型查询被阻止 |
 | P1-08 | 修复当前文档切换与会话历史串扰 | P1 | Todo | 新文档不会继承无关历史 |
 
@@ -194,9 +196,9 @@ ADR 编号沿用 `ARCHITECTURE.md` 9 的预留顺序，新增决策往后追加�
 | P2-01 | 建立 golden set 与基线评估 | P0 | Todo | 输出 recall@k、MRR、忠实度基线 |
 | P2-02 | 混合检索和 RRF 融合 | P0 | Todo | 与向量基线相比有可量化提升 |
 | P2-03 | Cross-encoder 重排 | P1 | Todo | 报告重排前后指标和延迟 |
-| P2-04 | 结构化引用与上下文组装 | P0 | Todo | `sources` 升级为结构化对象，`[n]` 标记与数组下标对齐（见 6.1） |
+| P2-04 | 结构化引用与上下文组装 | P0 | Done | `sources` 升级为结构化对象，`[n]` 标记与数组下标对齐（见 6.1） |
 | P2-05 | 查询理解与页码过滤 | P0 | Todo | 页码类问题命中率达到验收值 |
-| P2-06 | SSE 流式回答 | P1 | Todo | `start`、`sources`、`token`、`error`、`close` 事件序列有单测；首 token P95 小于 2 秒（见 6.1） |
+| P2-06 | SSE 流式回答 | P1 | Done（P95 未验证） | `start`、`sources`、`token`、`error`、`close` 事件序列有单测；首 token P95 小于 2 秒（见 6.1） |
 | P2-07 | 评估进入 CI | P0 | Todo | 指标回退超过阈值时阻断合入 |
 
 ### 6.1 P2-04 与 P2-06 的协议约定
@@ -208,6 +210,13 @@ ADR 编号沿用 `ARCHITECTURE.md` 9 的预留顺序，新增决策往后追加�
 - 属于破坏性接口变更：与前端引用芯片（P3-02）同批发布，并在 CHANGELOG 标注 Breaking。
 - 测试覆盖：编号与 sources 对齐、无来源时返回空数组、页码缺失时为 `null` 而不是 `0`。
 
+实现记录（2026-11-24，P2-04 Done）：
+
+- 后端：`SourceChunk` + `RetrievedChunk`；prompt 编号与 `sources` 同源生成；同 chunk 去重后再编号；`source_snippet_chars` 可配置；旧字符串来源映射为 `document_name` 兼容。
+- 前端：最小引用芯片（`<details>`，显示文档名 / 页码 / 片段，可键盘展开），未做 Markdown 渲染。
+- 偏差：计划原要求与 P3-02“同批发布”，实际先发布最小芯片以满足引用可见性；Markdown、代码高亮与完整交互仍留在 P3-02。
+- 未做：上下文 token 预算，当前由检索条数间接约束；组件级测试归 P3-06。
+
 **P2-06 SSE 流式回答**
 
 - 事件序列固定：`start`（含 conversation_id）、`sources`、多个 `token`、`close`；异常先发 `error` 再发 `close`。
@@ -215,6 +224,17 @@ ADR 编号沿用 `ARCHITECTURE.md` 9 的预留顺序，新增决策往后追加�
 - 处理客户端断开与生成器资源释放；阻塞的模型调用放线程池，事件循环内不做同步 IO。
 - 指标口径沿用 17 节：首 token P95 小于 2 秒，完整回答 P95 小于 8 秒，由 P4-03 暴露。
 - 协议定稿前补 ADR-003。
+
+实现记录（2026-11-24，P2-06 Done）：
+
+- 协议：[ADR-003](docs/adr/ADR-003-streaming-answer-protocol.md)；端点 `POST /api/chat/stream`，请求体与 `POST /api/chat/` 一致。
+- 事件模型：`app/models/events.py` 五个 Pydantic 模型，`to_sse()` 负责帧序列化，测试断言字节帧。
+- 生成：`RAGService.stream_answer()` 按 Gemini → OpenAI → 离线顺序；只有“尚未产出 token”才允许换 provider，中途失败抛给路由发 `error`。
+- 并发：检索与 token 迭代都走 `run_in_threadpool` / `iterate_in_threadpool`；持久化使用独立会话（FastAPI 0.106 起 `yield` 依赖在响应体发送前清理）。
+- 断开：客户端断开时落库已产出的部分答案；零产出则删除本次新建的空会话。两条分支已用真实 uvicorn + 中途断开验证。
+- 部署：Nginx 为 `/api/chat/stream` 单独关闭 `proxy_buffering` 并放宽读超时。
+- 未做：心跳帧、断点续传、前端流式渲染（P3-02，仍被 KF-002 阻塞）、首 token 指标（P4-03）。
+- 未验证：首 token P95 小于 2 秒——本机无可用模型 Key，只有离线/桩数据；延迟口径待 P4-03 采集。
 
 ## 7. Phase 3 任务
 
@@ -236,6 +256,7 @@ ADR 编号沿用 `ARCHITECTURE.md` 9 的预留顺序，新增决策往后追加�
 | P4-03 | Prometheus 指标与结构化日志 | P1 | Todo | 可查看请求、检索、模型 token 和耗时 |
 | P4-04 | 备份与恢复 runbook | P0 | Todo | 10 分钟内完成演练恢复 |
 | P4-05 | 分级自评报告与零基础上手文档 | P1 | Todo | 缺陷按 Critical/Major/Minor 分级并关联任务 ID；新人可按文档独立启动项目 |
+| P4-06 | 跨 Agent 共享知识库与迁移说明 | P0 | Done | 新 Agent 可按 `CODEBUDDY.md` 和 `docs/*.md` 理解当前状态、风险、历史、决策、验证命令与交接边界 |
 
 ## 9. Phase 5 候选
 
@@ -396,6 +417,8 @@ S1 已于 2026-11-22 完成：P1-01、P1-02 标记 Done；pytest 48 passed，Ruf
 S2 已于 2026-11-22 完成：ADR-004 Accepted；新增 SQLAlchemy 文档注册表、分页 list/get/delete/reindex、状态机与删除级联，后端 pytest 55 passed。
 
 S3 已于 2026-11-22 完成：会话与消息持久化、首条消息标题、历史恢复、文档归属校验与失败回滚；后端 pytest 64 passed。下一片为 S4 上传安全与认证限流。
+
+S4 当前为 In Progress：2026-11-23 已收口门禁（Ruff 0 错、pytest 85 passed）、JWT 配置示例与 Chroma 用户隔离；2026-11-24 前端认证已接通（KF-002 Resolved，门禁 113 backend passed / 19 frontend passed）。仍未完成数据库迁移策略（KF-004），因此 `P1-06` 不得标 Done。P4-06 只完成文档层的跨 Agent 知识库，不改变 S4 验收结论。
 
 执行纪律：
 

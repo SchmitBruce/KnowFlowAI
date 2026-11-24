@@ -2,6 +2,9 @@
 
 本文件定义本仓库中所有 AI 编码代理和人类协作者需要遵守的工程规范。它同时是项目约定、质量门禁和文档维护规则的入口。
 
+> 当前交接快照: 2026-11-23（Asia/Shanghai）。新 Agent 先读 `CODEBUDDY.md`、`docs/project_overview.md`、`docs/architecture.md`、`docs/current_progress.md`、`docs/known_issues.md` 和 `docs/important_decisions.md`，再读源码。当前工作区包含未提交的 S4 改动，不能当作已验收实现。
+> 事实状态必须明确区分：`已提交`、`当前工作区`、`计划中`、`未验证`。文档存在不等于代码已提交，代码存在不等于行为已验收。
+
 ## 1. 沟通与语言
 
 - 与用户沟通使用中文；代码、接口、变量名和提交信息使用英文。
@@ -20,6 +23,18 @@
 5. 与任务相关的源码、测试和配置。
 
 如果文档与代码冲突，以实际代码和用户最新要求为准，并在完成后修正文档或记录冲突。
+
+新 Agent 还应按以下顺序读取跨 Agent 知识库：
+
+1. `CODEBUDDY.md`: WorkBuddy 接手入口、当前阻断和禁止事项。
+2. `docs/project_overview.md`: 项目目标、能力边界和阅读顺序。
+3. `docs/architecture.md`: 当前组件、数据流、信任边界和未验证拓扑。
+4. `docs/current_progress.md`: HEAD、未提交改动、质量基线和下一片任务。
+5. `docs/known_issues.md`: 已确认 Bug、风险、严重度和验收条件。
+6. `docs/important_decisions.md`: 已接受决策、临时实现和未决取舍。
+7. `docs/development_log.md`: 需求演进、历史提交和证据限制。
+
+任务开始前必须执行 `git status --short --branch`。工作区可能有其他 Agent 或用户未提交的改动，不能覆盖、回滚或删除。
 
 ## 3. 技术栈约定
 
@@ -106,14 +121,24 @@
 ## 9. AI 代理工作流
 
 1. 读取文档和相关源码，确认当前状态。
-2. 将任务关联到 `DEVELOPMENT_PLAN.md` 中的 ID；没有 ID 时先补充计划。
-3. 先写测试或明确验证方式，再修改实现。
-4. 做最小必要改动，避免无关重构。
-5. 运行 lint、类型检查、测试和必要的 E2E。
-6. 更新 `CHANGELOG.md`、`TODO.md` 和 `DEVELOPMENT_PLAN.md`。
-7. 在回复中总结改动、验证结果、残余风险和下一步。
+2. 先执行 `git status`，区分已提交内容、当前工作区和计划项。
+3. 将任务关联到 `DEVELOPMENT_PLAN.md` 中的 ID；没有 ID 时先补充计划。
+4. 先写测试或明确验证方式，再修改实现。
+5. 做最小必要改动，避免无关重构。
+6. 运行 lint、类型检查、测试和必要的 E2E。
+7. 更新 `CHANGELOG.md`、`TODO.md` 和 `DEVELOPMENT_PLAN.md`。
+8. 在回复中总结改动、验证结果、残余风险和下一步。
 
-## 10. 完成定义
+## 10. 跨 Agent 协作与知识库维护
+
+- 所有 Agent 共享同一事实基线；不要依赖某个本机会话 ID 作为唯一证据。重要结论必须写入仓库文档或代码注释。
+- `docs/project_overview.md`、`docs/architecture.md`、`docs/development_log.md`、`docs/current_progress.md`、`docs/known_issues.md`、`docs/important_decisions.md` 是跨 Agent 的稳定入口，更新时保持相对链接有效。
+- 任何会影响行为、接口、数据、部署、安全或质量门禁的修改，都必须同步 `CHANGELOG.md`、`DEVELOPMENT_PLAN.md` 和 `TODO.md`；架构变化同步 `ARCHITECTURE.md` 与 `docs/architecture.md`。
+- 修复 `docs/known_issues.md` 中的问题时，必须更新状态、证据、回归测试和相关迁移说明；未通过回归测试不得标为 `Resolved`。
+- 发现新的跨 Agent 约定或未决取舍时，更新 `docs/important_decisions.md`；正式架构取舍仍需新增 ADR。
+- 交付时明确记录：改动范围、实际运行过的命令、结果、无法验证的项和下一步。禁止把未运行的测试写成通过。
+
+## 11. 完成定义
 
 任务只有满足以下条件才能标记为 `Done`：
 
