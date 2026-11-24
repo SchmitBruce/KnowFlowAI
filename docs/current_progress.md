@@ -2,8 +2,8 @@
 
 > 快照: 2026-11-24（Asia/Shanghai）
 > Git 分支: `codex/p0-verification`
-> 已提交 HEAD: `c494861`
-> 当前工作区: 有未提交改动；P3-02..P3-06、KF-004、KF-006、KF-010、KF-020 均在工作区
+> 已提交 HEAD: `1d2e366`
+> 当前工作区: 干净；P3-02..P3-06、KF-004、KF-006、KF-010、KF-020 已入库（`0f32f25` + `1d2e366`）
 > 结论: S4 已收口（含旧库迁移），前端主流程（认证 → 上传 → 流式问答 → 引用）已可用
 
 ## 1. 一句话交接
@@ -42,9 +42,9 @@
 
 仓库**没有远端**，提交只在本地 `codex/p0-verification` 分支。
 
-### 3.3 工作区定性（未提交）
+### 3.3 本轮入库内容（`0f32f25` + `1d2e366`）
 
-当前工作区包含本轮 P3-02..P3-06、KF-004、KF-006、KF-010、KF-020：
+`0f32f25` 提交实现与测试，`1d2e366` 提交文档；工作区现已干净。本轮内容包括 P3-02..P3-06、KF-004、KF-006、KF-010、KF-020：
 
 - 后端：`legacy_migration.py`、`scripts/migrate_s2_s3_database.py`、会话管理端点、prompt 注入约束、批量聊天线程池化。
 - 前端：`chatStream.js`、`Markdown.js`、`data.js`、`Sidebar.js`、`MessageList.js`、`Composer.js`、重写的编排层 `App.js`。
