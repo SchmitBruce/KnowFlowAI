@@ -1,9 +1,9 @@
 # KnowFlow AI 当前进度
 
-> 快照: 2026-11-24 17:05（Asia/Shanghai）
+> 快照: 2026-11-24 23:40（Asia/Shanghai）
 > Git 分支: `codex/p0-verification`
-> 已提交 HEAD: `b9aa0cb`
-> 当前工作区: 含 S4 未提交实现、P0 修复、P2-04 结构化引用、P2-06 流式回答与 KF-002 前端认证
+> 已提交 HEAD: `fd67409`
+> 当前工作区: 干净；S4、P0 修复、P2-04、P2-06、KF-002 已入库（`2e279b2` + `fd67409`）
 > 结论: P0 门禁全绿、向量层已隔离、前端认证已接通；S4 只剩旧库迁移（KF-004）
 
 ## 1. 一句话交接
@@ -34,70 +34,22 @@
 
 ### 3.1 已提交到 HEAD
 
+`fd67409`（docs）与 `2e279b2`（实现）两笔提交把此前累积的 S4、P0 修复、P2-04、P2-06 与 KF-002 全部入库，工作区干净。
+
 已提交代码包含：
 
-- 页级 PDF/DOCX 解析与分块。
-- SQLAlchemy 文档注册表。
-- 文档生命周期 API。
-- 会话与消息持久化。
-- 兼容旧 API。
-- 基础日志、配置、前端、Docker 和测试。
+- 页级 PDF/DOCX 解析与分块、SQLAlchemy 文档注册表、文档生命周期 API。
+- 会话与消息持久化、兼容旧 API、基础日志与配置。
+- S4：注册/登录、JWT、`owner_id` 授权、上传四道校验、进程内限流。
+- KF-001 向量隔离、P2-04 结构化引用、P2-06 SSE 流式回答（ADR-003）。
+- KF-002 前端认证：`auth.js`、`AuthPanel.js` 与 19 个前端用例。
+- `CODEBUDDY.md`、`docs/*` 知识库与 ADR-003。
 
-### 3.2 当前未提交改动
+### 3.2 提交边界
 
-修改文件：
+实现（`2e279b2`，42 文件）与文档（`fd67409`，15 文件）分两笔提交：代码与测试自洽可回滚，文档单独成笔便于后续按切片追加。两笔都在这台机器上用历史提交的身份 `KnowFlow AI <dev@knowflow.local>` 完成，未写入 git 配置。
 
-```text
-backend/app/core/config.py
-backend/app/db/models.py
-backend/app/main.py
-backend/app/models/schemas.py
-backend/app/routers/chat.py
-backend/app/routers/documents.py
-backend/app/services/conversation_service.py
-backend/app/services/document_service.py
-backend/app/services/document_processor.py
-backend/app/services/rag_service.py
-backend/requirements.txt
-backend/tests/test_chat_router.py
-backend/tests/test_config.py
-backend/tests/test_conversation_service.py
-backend/tests/test_document_processor.py
-backend/tests/test_document_router.py
-backend/tests/test_document_service.py
-backend/tests/test_rag_service.py
-backend/.env.example
-.env.example
-README.md
-frontend/src/App.js
-frontend/src/App.css
-frontend/package.json
-frontend/nginx.conf
-```
-
-新增文件：
-
-```text
-backend/app/core/dependencies.py
-backend/app/core/rate_limit.py
-backend/app/core/security.py
-backend/app/routers/auth.py
-backend/app/services/auth_service.py
-backend/tests/test_auth_router.py
-backend/tests/test_auth_service.py
-backend/tests/test_vector_isolation.py
-backend/app/models/events.py
-backend/tests/test_stream_events.py
-backend/tests/test_chat_stream_router.py
-frontend/src/auth.js
-frontend/src/AuthPanel.js
-frontend/src/auth.test.js
-frontend/src/App.test.js
-docs/adr/ADR-003-streaming-answer-protocol.md
-scripts/migrate_chunk_ownership.py
-```
-
-`P4-06` 文档层已完成：新增 `docs/important_decisions.md`、`CODEBUDDY.md` 和五份知识库文件，并修改 `AGENTS.md`、根目录治理文档与根 `ARCHITECTURE.md`。接手前仍必须重新运行 `git status`，不要假设文件清单保持不变。
+仓库**没有远端**，两笔提交只在本地 `codex/p0-verification` 分支。
 
 ### 3.3 工作区定性
 
@@ -272,7 +224,7 @@ pytest 会吞掉最终汇总行；加 `-p no:cacheprovider` 或 `--junitxml` 可
 7. Docker 或本地真实后端完成注册 -> 上传 -> 聊天验证（浏览器部分待 E2E）。
 8. 跑完整质量门禁。
 9. 更新 `CHANGELOG.md`、`DEVELOPMENT_PLAN.md`、`TODO.md`。
-10. 提交一个清晰的 S4 commit。
+10. ~~提交一个清晰的 S4 commit~~：2026-11-24 已提交 `2e279b2`（实现）与 `fd67409`（文档），仓库无远端，未推送。
 
 ### P2：继续原路线
 
@@ -310,7 +262,7 @@ cd ..
 - 超大、伪造 MIME、错误 magic bytes、空文件、损坏文件有回归测试。
 - 前端注册、登录、上传、聊天和 401 处理有手工或自动化证据。
 
-`P4-06` 文档层额外验证（2026-11-23）：8 个要求文件全部存在；14 个当前 Markdown 文件和 2 个 ADR 文件的相对链接全部可解析；`git diff --check` 无输出。该任务没有修改业务源码，工作区中原有 S4 代码改动仍按未提交、未验收处理。
+`P4-06` 文档层额外验证（2026-11-23）：8 个要求文件全部存在；14 个当前 Markdown 文件和 2 个 ADR 文件的相对链接全部可解析；`git diff --check` 无输出。该任务没有修改业务源码；当时尚未提交的 S4 改动已在 2026-11-24 随 `2e279b2` 入库。
 
 ## 10. 交接规则
 
@@ -318,7 +270,7 @@ cd ..
 - 修改前执行 `git status --short --branch`。
 - 不覆盖不属于自己的未提交改动。
 - 不执行 `git reset --hard`、`git checkout --` 或 `git add -A`。
-- 不把当前工作区描述为已提交或已验收。
+- 不把未提交的改动描述为已提交，也不把已提交的代码描述为已验收。
 - 不开始新功能直到阻断性和 S4 质量问题有明确处理。
 - `P4-06` 只负责知识库和协作文档，不代表 S4 安全实现已经完成。
 - 交接给 Hermes/WorkBuddy 时，先让对方读取 `CODEBUDDY.md` 和本文件，再确认它区分了已提交、当前工作区和计划中状态。
