@@ -5,12 +5,20 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.db.database import Database
-from app.db.models import ChatMessage, Conversation, Document
+from app.db.models import ChatMessage, Conversation, Document, User
 from app.services.conversation_service import (
     ConversationNotFoundError,
     ConversationService,
     make_conversation_title,
 )
+
+SOURCE = {
+    "document_id": "doc-1",
+    "document_name": "policy.pdf",
+    "page": 2,
+    "chunk_index": 3,
+    "text_snippet": "Records are retained for seven years.",
+}
 
 
 def _database(tmp_path: Path) -> Database:
@@ -19,8 +27,17 @@ def _database(tmp_path: Path) -> Database:
     return database
 
 
-def _document(session: Session) -> Document:
+def _user(session: Session, email: str = "conversation@example.com") -> User:
+    user = User(email=email, password_hash="not-used", role="member")
+    session.add(user)
+    session.commit()
+    session.refresh(user)
+    return user
+
+
+def _document(session: Session, owner_id: str) -> Document:
     document = Document(
+        owner_id=owner_id,
         original_filename="policy.pdf",
         stored_filename="stored.pdf",
         file_path="stored.pdf",
@@ -42,9 +59,11 @@ def test_title_normalizes_whitespace_and_is_truncated_to_60_characters() -> None
 def test_conversation_and_messages_survive_a_database_restart(tmp_path: Path) -> None:
     database = _database(tmp_path)
     session = database.session()
-    document = _document(session)
+    user = _user(session)
+    document = _document(session, user.id)
     service = ConversationService(session)
     conversation = service.create_conversation(
+        owner_id=user.id,
         document_id=document.id,
         first_message="Explain the retention policy",
     )
@@ -52,7 +71,7 @@ def test_conversation_and_messages_survive_a_database_restart(tmp_path: Path) ->
         conversation,
         user_content="Explain the retention policy",
         assistant_content="Records are retained for seven years.",
-        sources=["Document"],
+        sources=[SOURCE],
     )
     conversation_id = conversation.id
     session.close()
@@ -62,7 +81,10 @@ def test_conversation_and_messages_survive_a_database_restart(tmp_path: Path) ->
     reopened.create_all()
     reopened_session = reopened.session()
     try:
-        restored = ConversationService(reopened_session).get_conversation(conversation_id)
+        restored = ConversationService(reopened_session).get_conversation(
+            conversation_id,
+            owner_id=user.id,
+        )
 
         assert restored.title == "Explain the retention policy"
         assert restored.document_id == document.id
@@ -70,7 +92,7 @@ def test_conversation_and_messages_survive_a_database_restart(tmp_path: Path) ->
             ("user", "Explain the retention policy"),
             ("assistant", "Records are retained for seven years."),
         ]
-        assert restored.messages[1].sources() == ["Document"]
+        assert restored.messages[1].sources() == [SOURCE]
     finally:
         reopened_session.close()
         reopened.dispose()
@@ -81,7 +103,9 @@ def test_recent_history_returns_only_the_configured_tail(tmp_path: Path) -> None
     session = database.session()
     try:
         service = ConversationService(session)
+        user = _user(session)
         conversation = service.create_conversation(
+            owner_id=user.id,
             document_id=None,
             first_message="First question",
         )
@@ -93,14 +117,14 @@ def test_recent_history_returns_only_the_configured_tail(tmp_path: Path) -> None
                 sources=[],
             )
 
-        history = service.recent_history(conversation.id, limit=3)
+        history = service.recent_history(conversation.id, owner_id=user.id, limit=3)
 
         assert history == [
             {"role": "assistant", "content": "Assistant 2"},
             {"role": "user", "content": "User 3"},
             {"role": "assistant", "content": "Assistant 3"},
         ]
-        assert service.recent_history(conversation.id, limit=6)[-2:] == [
+        assert service.recent_history(conversation.id, owner_id=user.id, limit=6)[-2:] == [
             {"role": "user", "content": "User 3"},
             {"role": "assistant", "content": "Assistant 3"},
         ]
@@ -113,8 +137,9 @@ def test_unknown_conversation_raises_a_domain_error(tmp_path: Path) -> None:
     database = _database(tmp_path)
     session = database.session()
     try:
+        user = _user(session)
         with pytest.raises(ConversationNotFoundError):
-            ConversationService(session).get_conversation("missing")
+            ConversationService(session).get_conversation("missing", owner_id=user.id)
     finally:
         session.close()
         database.dispose()
@@ -124,9 +149,11 @@ def test_deleting_a_document_cascades_to_conversations_and_messages(tmp_path: Pa
     database = _database(tmp_path)
     session = database.session()
     try:
-        document = _document(session)
+        user = _user(session)
+        document = _document(session, user.id)
         service = ConversationService(session)
         conversation = service.create_conversation(
+            owner_id=user.id,
             document_id=document.id,
             first_message="What is the policy?",
         )

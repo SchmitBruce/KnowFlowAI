@@ -6,8 +6,10 @@ from fastapi import APIRouter, Depends, File, HTTPException, Query, Response, Up
 from sqlalchemy.orm import Session
 
 from app.core.config import Settings, get_settings
+from app.core.dependencies import get_current_user
+from app.core.rate_limit import enforce_rate_limit
 from app.db.database import get_db
-from app.db.models import Document
+from app.db.models import Document, User
 from app.models.schemas import DocumentListResponse, DocumentResponse, UploadResponse
 from app.parsers.base import (
     CorruptDocumentError,
@@ -25,6 +27,14 @@ UPLOAD_CHUNK_SIZE = 1024 * 1024
 UPLOAD_ERROR_DETAIL = "Unable to process the uploaded document."
 REINDEX_ERROR_DETAIL = "Unable to reindex the document."
 DOCUMENT_NOT_FOUND_DETAIL = "Document not found."
+MIME_CONTENT_MISMATCH_DETAIL = "The declared file type does not match the file content."
+ALLOWED_CONTENT_TYPES = {
+    ".pdf": frozenset({"application/pdf", "application/x-pdf"}),
+    ".docx": frozenset({
+        "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+    }),
+}
+FILE_SIGNATURES = {".pdf": b"%PDF-", ".docx": b"PK\x03\x04"}
 
 
 def _safe_filename(filename: str | None) -> str:
@@ -49,8 +59,24 @@ def _validate_upload_suffix(filename: str) -> None:
         raise HTTPException(status_code=400, detail=str(exc)) from None
 
 
-def _write_limited_upload(file: UploadFile, target: Path, max_bytes: int) -> None:
+def _validate_upload_media_type(filename: str, content_type: str | None) -> None:
+    suffix = Path(filename).suffix.lower()
+    normalized_type = (content_type or "").split(";", maxsplit=1)[0].strip().lower()
+    if normalized_type not in ALLOWED_CONTENT_TYPES[suffix]:
+        raise HTTPException(
+            status_code=415,
+            detail="The declared file type is not allowed for this extension.",
+        )
+
+
+def _write_limited_upload(
+    file: UploadFile,
+    target: Path,
+    max_bytes: int,
+    signature: bytes,
+) -> int:
     total_bytes = 0
+    signature_checked = False
     with target.open("wb") as buffer:
         while chunk := file.file.read(UPLOAD_CHUNK_SIZE):
             total_bytes += len(chunk)
@@ -59,7 +85,14 @@ def _write_limited_upload(file: UploadFile, target: Path, max_bytes: int) -> Non
                     status_code=413,
                     detail="Uploaded file is too large.",
                 )
+            if not signature_checked:
+                signature_checked = True
+                if not chunk.startswith(signature):
+                    raise HTTPException(status_code=415, detail=MIME_CONTENT_MISMATCH_DETAIL)
             buffer.write(chunk)
+    if not signature_checked:
+        raise HTTPException(status_code=400, detail="Uploaded file is empty.")
+    return total_bytes
 
 
 def _remove_failed_upload(path: Path) -> None:
@@ -77,11 +110,18 @@ def _to_response(document: Document) -> DocumentResponse:
 def upload_document(
     file: UploadFile = File(...),
     db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
 ) -> UploadResponse:
     """Validate, persist, and index one uploaded document."""
     settings: Settings = get_settings()
+    enforce_rate_limit(
+        f"upload:{current_user.id}",
+        limit=settings.upload_rate_limit_per_minute,
+    )
     safe_filename = _safe_filename(file.filename)
     _validate_upload_suffix(safe_filename)
+    _validate_upload_media_type(safe_filename, file.content_type)
+    suffix = Path(safe_filename).suffix.lower()
 
     stored_filename = f"{uuid4().hex}{Path(safe_filename).suffix.lower()}"
     settings.upload_dir.mkdir(parents=True, exist_ok=True)
@@ -89,17 +129,19 @@ def upload_document(
 
     service = DocumentService(db)
     document = service.create_processing(
+        owner_id=current_user.id,
         original_filename=safe_filename,
         stored_filename=stored_filename,
         file_path=upload_path,
     )
     try:
-        _write_limited_upload(
+        file_size_bytes = _write_limited_upload(
             file=file,
             target=upload_path,
             max_bytes=settings.max_upload_size_mb * 1024 * 1024,
+            signature=FILE_SIGNATURES[suffix],
         )
-        document.file_size_bytes = upload_path.stat().st_size
+        document.file_size_bytes = file_size_bytes
         db.commit()
         service.index_document(document)
     except HTTPException as exc:
@@ -132,9 +174,14 @@ def list_documents(
     page: int = Query(default=1, ge=1),
     page_size: int = Query(default=20, ge=1, le=100),
     db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
 ) -> DocumentListResponse:
     """Return every registered document, newest first."""
-    documents, total = DocumentService(db).list_documents(page=page, page_size=page_size)
+    documents, total = DocumentService(db).list_documents(
+        owner_id=current_user.id,
+        page=page,
+        page_size=page_size,
+    )
     return DocumentListResponse(
         documents=[_to_response(document) for document in documents],
         total=total,
@@ -148,33 +195,52 @@ def list_documents_legacy(
     page: int = Query(default=1, ge=1),
     page_size: int = Query(default=20, ge=1, le=100),
     db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
 ) -> DocumentListResponse:
     """Backward compatible alias for the pre-registry list endpoint."""
-    return list_documents(page=page, page_size=page_size, db=db)
+    return list_documents(
+        page=page,
+        page_size=page_size,
+        db=db,
+        current_user=current_user,
+    )
 
 
 @router.get("/{document_id}", response_model=DocumentResponse)
-def get_document(document_id: str, db: Session = Depends(get_db)) -> DocumentResponse:
+def get_document(
+    document_id: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> DocumentResponse:
     try:
-        return _to_response(DocumentService(db).get_document(document_id))
+        document = DocumentService(db).get_document(document_id, owner_id=current_user.id)
+        return _to_response(document)
     except DocumentNotFoundError:
         raise HTTPException(status_code=404, detail=DOCUMENT_NOT_FOUND_DETAIL) from None
 
 
 @router.delete("/{document_id}", status_code=204)
-def delete_document(document_id: str, db: Session = Depends(get_db)) -> Response:
+def delete_document(
+    document_id: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> Response:
     try:
-        DocumentService(db).delete_document(document_id)
+        DocumentService(db).delete_document(document_id, owner_id=current_user.id)
     except DocumentNotFoundError:
         raise HTTPException(status_code=404, detail=DOCUMENT_NOT_FOUND_DETAIL) from None
     return Response(status_code=204)
 
 
 @router.post("/{document_id}/reindex", response_model=DocumentResponse)
-def reindex_document(document_id: str, db: Session = Depends(get_db)) -> DocumentResponse:
+def reindex_document(
+    document_id: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> DocumentResponse:
     service = DocumentService(db)
     try:
-        document = service.reindex_document(document_id)
+        document = service.reindex_document(document_id, owner_id=current_user.id)
     except DocumentNotFoundError:
         raise HTTPException(status_code=404, detail=DOCUMENT_NOT_FOUND_DETAIL) from None
     except FileNotFoundError:

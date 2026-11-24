@@ -1,9 +1,12 @@
 import React, { useState, useEffect, useRef } from 'react';
-import axios from 'axios';
 import './App.css';
+import AuthPanel from './AuthPanel';
+import { api, apiErrorMessage, getAccessToken, loadSession, signOut, subscribeSession } from './auth';
 import { apiUrl } from './config';
 
 function App() {
+  const [session, setSession] = useState(loadSession);
+  const [authNotice, setAuthNotice] = useState('');
   const [messages, setMessages] = useState([]);
   const [inputMessage, setInputMessage] = useState('');
   const [conversationId, setConversationId] = useState(null);
@@ -12,6 +15,22 @@ function App() {
   const [loading, setLoading] = useState(false);
   const messagesEndRef = useRef(null);
   const fileInputRef = useRef(null);
+
+  useEffect(
+    () =>
+      subscribeSession((nextSession, reason) => {
+        setSession(nextSession);
+        if (nextSession) {
+          setAuthNotice('');
+          return;
+        }
+        setMessages([]);
+        setConversationId(null);
+        setCurrentDocumentId(null);
+        setAuthNotice(reason === 'expired' ? 'Your session expired. Sign in again.' : '');
+      }),
+    []
+  );
 
   const scrollToBottom = () => {
     messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
@@ -25,11 +44,11 @@ function App() {
     const file = event.target.files[0];
     if (!file) return;
 
-    // Check file type
-    const allowedTypes = ['.pdf', '.doc', '.docx'];
+    // Backend accepts PDF and DOCX only; .doc is rejected with 415.
+    const allowedTypes = ['.pdf', '.docx'];
     const fileExt = '.' + file.name.split('.').pop().toLowerCase();
     if (!allowedTypes.includes(fileExt)) {
-      alert('Please upload a PDF, DOC, or DOCX file');
+      alert('Please upload a PDF or DOCX file');
       return;
     }
 
@@ -38,7 +57,7 @@ function App() {
     formData.append('file', file);
 
     try {
-      const response = await axios.post(
+      const response = await api.post(
         apiUrl('/api/documents/upload'),
         formData,
         {
@@ -51,20 +70,13 @@ function App() {
       addMessage('assistant', `✅ Document "${response.data.filename}" uploaded and processed successfully! You can now ask questions about it.`);
     } catch (error) {
       console.error('Upload error:', error);
-      let errorMessage = 'Unknown error occurred';
-
-      if (error.code === 'ECONNABORTED') {
-        errorMessage = 'Upload timeout - file might be too large. Please try a smaller file.';
-      } else if (error.response) {
-        // Server responded with error
-        errorMessage = error.response.data?.detail || error.response.data?.message || `Server error: ${error.response.status}`;
-      } else if (error.request) {
-        errorMessage = 'Cannot connect to the API. Check that the backend is running and that the API address is configured.';
-      } else {
-        errorMessage = error.message || 'Network error';
-      }
-
-      addMessage('assistant', `❌ Error uploading document: ${errorMessage}`);
+      if (!getAccessToken()) return;
+      addMessage(
+        'assistant',
+        `❌ Error uploading document: ${apiErrorMessage(error, {
+          timeoutMessage: 'Upload timeout - file might be too large. Please try a smaller file.',
+        })}`
+      );
     } finally {
       setUploading(false);
       if (fileInputRef.current) {
@@ -73,8 +85,8 @@ function App() {
     }
   };
 
-  const addMessage = (role, content) => {
-    setMessages((prev) => [...prev, { role, content, timestamp: new Date() }]);
+  const addMessage = (role, content, sources = []) => {
+    setMessages((prev) => [...prev, { role, content, sources, timestamp: new Date() }]);
   };
 
   const sendMessage = async () => {
@@ -86,7 +98,7 @@ function App() {
     setLoading(true);
 
     try {
-      const response = await axios.post(apiUrl('/api/chat/'), {
+      const response = await api.post(apiUrl('/api/chat/'), {
         message: userMessage,
         conversation_id: conversationId,
         document_id: currentDocumentId, // Send current document_id to filter queries
@@ -94,26 +106,20 @@ function App() {
         timeout: 60000, // 60 seconds timeout
       });
 
-      addMessage('assistant', response.data.response);
+      addMessage('assistant', response.data.response, response.data.sources || []);
 
       if (!conversationId) {
         setConversationId(response.data.conversation_id);
       }
     } catch (error) {
       console.error('Chat error:', error);
-      let errorMessage = 'Unknown error occurred';
-
-      if (error.code === 'ECONNABORTED') {
-        errorMessage = 'Request timeout. The server is taking too long to respond.';
-      } else if (error.response) {
-        errorMessage = error.response.data?.detail || `Server error: ${error.response.status}`;
-      } else if (error.request) {
-        errorMessage = 'Cannot connect to the API. Check that the backend is running and that the API address is configured.';
-      } else {
-        errorMessage = error.message || 'Network error';
-      }
-
-      addMessage('assistant', `❌ Error: ${errorMessage}`);
+      if (!getAccessToken()) return;
+      addMessage(
+        'assistant',
+        `❌ Error: ${apiErrorMessage(error, {
+          timeoutMessage: 'Request timeout. The server is taking too long to respond.',
+        })}`
+      );
     } finally {
       setLoading(false);
     }
@@ -133,6 +139,10 @@ function App() {
     e.target.style.height = e.target.scrollHeight + 'px';
   };
 
+  if (!session) {
+    return <AuthPanel notice={authNotice} onAuthenticated={() => setAuthNotice('')} />;
+  }
+
   return (
     <div className="app">
       <div className="sidebar">
@@ -150,13 +160,21 @@ function App() {
             type="file"
             ref={fileInputRef}
             onChange={handleFileUpload}
-            accept=".pdf,.doc,.docx"
+            accept=".pdf,.docx"
             style={{ display: 'none' }}
             id="file-upload"
           />
           <div className="upload-btn-sidebar" onClick={() => fileInputRef.current?.click()}>
             {uploading ? '⏳ Uploading...' : '📄 Upload Document'}
           </div>
+        </div>
+        <div className="sidebar-footer">
+          <span className="user-email" title={session.user.email}>
+            {session.user.email}
+          </span>
+          <button type="button" className="sign-out-btn" onClick={signOut}>
+            Sign out
+          </button>
         </div>
       </div>
 
@@ -192,6 +210,27 @@ function App() {
               </div>
               <div className="message-bubble">
                 <div className="message-text">{msg.content}</div>
+                {msg.sources?.length > 0 && (
+                  <div className="message-sources">
+                    {msg.sources.map((source, sourceIndex) => (
+                      <details
+                        className="source-chip"
+                        key={`${source.document_id || 'legacy'}-${source.chunk_index ?? 'x'}-${sourceIndex}`}
+                      >
+                        <summary>
+                          <span className="source-index">[{sourceIndex + 1}]</span>
+                          <span className="source-name">{source.document_name}</span>
+                          {typeof source.page === 'number' && (
+                            <span className="source-page">p. {source.page}</span>
+                          )}
+                        </summary>
+                        {source.text_snippet ? (
+                          <p className="source-snippet">{source.text_snippet}</p>
+                        ) : null}
+                      </details>
+                    ))}
+                  </div>
+                )}
               </div>
             </div>
           ))}

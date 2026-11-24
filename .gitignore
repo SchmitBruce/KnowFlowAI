@@ -18,6 +18,10 @@ ENV/
 dist/
 build/
 .pytest_cache/
+# Workspace-local pytest basetemp (see docs/current_progress.md).
+.pytest_tmp/
+# Agent working notes; the shared entry point is CODEBUDDY.md.
+.workbuddy/
 .ruff_cache/
 .mypy_cache/
 .coverage

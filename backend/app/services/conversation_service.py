@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 from datetime import timedelta
+from typing import Any
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session, selectinload
@@ -36,29 +37,40 @@ class ConversationService:
     def create_conversation(
         self,
         *,
+        owner_id: str,
         document_id: str | None,
         first_message: str,
     ) -> Conversation:
         conversation = Conversation(
+            owner_id=owner_id,
             document_id=document_id,
             title=make_conversation_title(first_message),
         )
         self.session.add(conversation)
         return conversation
 
-    def get_conversation(self, conversation_id: str) -> Conversation:
+    def get_conversation(self, conversation_id: str, *, owner_id: str) -> Conversation:
         statement = (
             select(Conversation)
             .options(selectinload(Conversation.messages))
-            .where(Conversation.id == conversation_id)
+            .where(
+                Conversation.id == conversation_id,
+                Conversation.owner_id == owner_id,
+            )
         )
         conversation = self.session.scalar(statement)
         if conversation is None:
             raise ConversationNotFoundError(conversation_id)
         return conversation
 
-    def recent_history(self, conversation_id: str, *, limit: int) -> list[dict[str, str]]:
-        self.get_conversation(conversation_id)
+    def recent_history(
+        self,
+        conversation_id: str,
+        *,
+        owner_id: str,
+        limit: int,
+    ) -> list[dict[str, str]]:
+        self.get_conversation(conversation_id, owner_id=owner_id)
         statement = (
             select(ChatMessage)
             .where(ChatMessage.conversation_id == conversation_id)
@@ -74,9 +86,17 @@ class ConversationService:
         *,
         user_content: str,
         assistant_content: str,
-        sources: list[str],
-    ) -> None:
+        sources: list[dict[str, Any]],
+    ) -> ChatMessage:
+        """Persist one question/answer pair and return the assistant message."""
         timestamp = utc_now()
+        assistant_message = ChatMessage(
+            conversation=conversation,
+            role="assistant",
+            content=assistant_content,
+            sources_json=json.dumps(sources, ensure_ascii=False),
+            created_at=timestamp + timedelta(microseconds=1),
+        )
         self.session.add_all(
             [
                 ChatMessage(
@@ -86,15 +106,10 @@ class ConversationService:
                     sources_json="[]",
                     created_at=timestamp,
                 ),
-                ChatMessage(
-                    conversation=conversation,
-                    role="assistant",
-                    content=assistant_content,
-                    sources_json=json.dumps(sources, ensure_ascii=False),
-                    created_at=timestamp + timedelta(microseconds=1),
-                ),
+                assistant_message,
             ]
         )
         conversation.updated_at = timestamp
         self.session.commit()
         self.session.refresh(conversation)
+        return assistant_message

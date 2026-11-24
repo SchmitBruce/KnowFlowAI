@@ -8,10 +8,20 @@ from fastapi.testclient import TestClient
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
+from app.core.dependencies import get_current_user
 from app.db.database import Database, get_db
-from app.db.models import Conversation, Document
+from app.db.models import ChatMessage, Conversation, Document, User
 from app.main import app
+from app.models.schemas import SourceChunk
 from app.routers import chat
+
+CITED_SOURCE = SourceChunk(
+    document_id="doc-1",
+    document_name="policy.pdf",
+    page=2,
+    chunk_index=3,
+    text_snippet="Records are retained for seven years.",
+)
 
 
 class FakeRagService:
@@ -19,18 +29,22 @@ class FakeRagService:
         self.error = error
         self.histories: list[list[dict[str, str]]] = []
         self.document_ids: list[str | None] = []
+        self.owner_ids: list[str] = []
 
     def query(
         self,
         message: str,
         history: list[dict[str, str]],
         document_id: str | None,
-    ) -> tuple[str, list[str]]:
+        *,
+        owner_id: str,
+    ) -> tuple[str, list[SourceChunk]]:
         self.histories.append(history)
         self.document_ids.append(document_id)
+        self.owner_ids.append(owner_id)
         if self.error is not None:
             raise self.error
-        return f"Answer to: {message}", ["Document"]
+        return f"Answer to: {message}", [CITED_SOURCE]
 
 
 def _database(url: str) -> Database:
@@ -39,16 +53,26 @@ def _database(url: str) -> Database:
     return database
 
 
-def _client_for(session: Session) -> TestClient:
+def _client_for(session: Session, user: User) -> TestClient:
     def override_get_db() -> Iterator[Session]:
         yield session
 
     app.dependency_overrides[get_db] = override_get_db
+    app.dependency_overrides[get_current_user] = lambda: user
     return TestClient(app)
 
 
-def _document(session: Session, filename: str) -> Document:
+def _user(session: Session, email: str = "chat@example.com") -> User:
+    user = User(email=email, password_hash="not-used", role="member")
+    session.add(user)
+    session.commit()
+    session.refresh(user)
+    return user
+
+
+def _document(session: Session, filename: str, owner_id: str) -> Document:
     document = Document(
+        owner_id=owner_id,
         original_filename=filename,
         stored_filename=f"{filename}.stored",
         file_path=filename,
@@ -67,9 +91,10 @@ def chat_api(
 ) -> Iterator[tuple[TestClient, FakeRagService, Session, Database]]:
     database = _database(f"sqlite:///{(tmp_path / 'chat.db').as_posix()}")
     session = database.session()
+    user = _user(session)
     fake_rag = FakeRagService()
     monkeypatch.setattr(chat, "rag_service", fake_rag)
-    client = _client_for(session)
+    client = _client_for(session, user)
     try:
         yield client, fake_rag, session, database
     finally:
@@ -81,12 +106,14 @@ def chat_api(
 def test_first_message_creates_a_persistent_titled_conversation(
     chat_api: tuple[TestClient, FakeRagService, Session, Database],
 ) -> None:
-    client, fake_rag, _, _ = chat_api
+    client, fake_rag, session, _ = chat_api
     message = "  Explain   the retention policy " + "x" * 80
 
     response = client.post("/api/chat/", json={"message": message})
 
     assert response.status_code == 200, response.text
+    assert fake_rag.owner_ids == [session.scalar(select(User)).id]
+    assert response.json()["sources"] == [CITED_SOURCE.model_dump()]
     conversation_id = response.json()["conversation_id"]
     assert fake_rag.histories == [[{"role": "user", "content": message}]]
 
@@ -98,7 +125,7 @@ def test_first_message_creates_a_persistent_titled_conversation(
         ("user", message),
         ("assistant", f"Answer to: {message}"),
     ]
-    assert payload["messages"][1]["sources"] == ["Document"]
+    assert payload["messages"][1]["sources"] == [CITED_SOURCE.model_dump()]
 
     legacy = client.get(f"/api/chat/conversation/{conversation_id}")
     assert legacy.status_code == 200
@@ -112,9 +139,10 @@ def test_conversation_history_survives_a_database_restart(
     url = f"sqlite:///{(tmp_path / 'restart.db').as_posix()}"
     database = _database(url)
     session = database.session()
+    user = _user(session)
     fake_rag = FakeRagService()
     monkeypatch.setattr(chat, "rag_service", fake_rag)
-    client = _client_for(session)
+    client = _client_for(session, user)
     try:
         response = client.post("/api/chat/", json={"message": "Remember this answer"})
         assert response.status_code == 200
@@ -126,7 +154,9 @@ def test_conversation_history_survives_a_database_restart(
 
     reopened = _database(url)
     reopened_session = reopened.session()
-    reopened_client = _client_for(reopened_session)
+    restored_user = reopened_session.get(User, user.id)
+    assert restored_user is not None, "user must survive the restart"
+    reopened_client = _client_for(reopened_session, restored_user)
     try:
         restored = reopened_client.get(f"/api/chat/{conversation_id}")
 
@@ -139,6 +169,92 @@ def test_conversation_history_survives_a_database_restart(
         app.dependency_overrides.clear()
         reopened_session.close()
         reopened.dispose()
+
+
+def test_chat_rejects_requests_without_a_token(tmp_path: Path) -> None:
+    """The router must not fall back to an anonymous user when auth is missing."""
+    database = _database(f"sqlite:///{(tmp_path / 'anonymous.db').as_posix()}")
+    session = database.session()
+
+    def override_get_db() -> Iterator[Session]:
+        yield session
+
+    app.dependency_overrides.clear()
+    app.dependency_overrides[get_db] = override_get_db
+    try:
+        client = TestClient(app)
+        post = client.post("/api/chat/", json={"message": "hello"})
+        get = client.get("/api/chat/anything")
+
+        assert post.status_code == 401
+        assert get.status_code == 401
+        assert post.headers["www-authenticate"] == "Bearer"
+    finally:
+        app.dependency_overrides.clear()
+        session.close()
+        database.dispose()
+
+
+def test_legacy_string_sources_still_render(
+    chat_api: tuple[TestClient, FakeRagService, Session, Database],
+) -> None:
+    """Rows written before P2-04 stored plain strings; they must not 500."""
+    client, _, session, _ = chat_api
+    owner = session.scalar(select(User))
+    assert owner is not None
+    conversation = Conversation(owner_id=owner.id, title="Legacy")
+    session.add(conversation)
+    session.commit()
+    session.refresh(conversation)
+    session.add(
+        ChatMessage(
+            conversation_id=conversation.id,
+            role="assistant",
+            content="Legacy answer",
+            sources_json='["Document"]',
+        )
+    )
+    session.commit()
+
+    response = client.get(f"/api/chat/{conversation.id}")
+
+    assert response.status_code == 200, response.text
+    assert response.json()["messages"][0]["sources"] == [
+        {
+            "document_id": "",
+            "document_name": "Document",
+            "page": None,
+            "chunk_index": None,
+            "text_snippet": "",
+        }
+    ]
+
+
+def test_malformed_stored_sources_are_skipped(
+    chat_api: tuple[TestClient, FakeRagService, Session, Database],
+) -> None:
+    """A half-written citation row must not break reading the conversation."""
+    client, _, session, _ = chat_api
+    owner = session.scalar(select(User))
+    assert owner is not None
+    conversation = Conversation(owner_id=owner.id, title="Broken")
+    session.add(conversation)
+    session.commit()
+    session.refresh(conversation)
+    session.add(
+        ChatMessage(
+            conversation_id=conversation.id,
+            role="assistant",
+            content="Answer with a broken citation",
+            sources_json='[{"document_id": "doc-1"}]',
+        )
+    )
+    session.commit()
+
+    response = client.get(f"/api/chat/{conversation.id}")
+
+    assert response.status_code == 200, response.text
+    assert response.json()["messages"][0]["sources"] == []
 
 
 def test_unknown_conversation_returns_404(
@@ -154,8 +270,10 @@ def test_conversation_cannot_switch_documents(
     chat_api: tuple[TestClient, FakeRagService, Session, Database],
 ) -> None:
     client, fake_rag, session, _ = chat_api
-    first_document = _document(session, "first.pdf")
-    second_document = _document(session, "second.pdf")
+    owner = session.scalar(select(User))
+    assert owner is not None
+    first_document = _document(session, "first.pdf", owner.id)
+    second_document = _document(session, "second.pdf", owner.id)
     first = client.post(
         "/api/chat/",
         json={"message": "First document question", "document_id": first_document.id},

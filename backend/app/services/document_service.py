@@ -41,12 +41,14 @@ class DocumentService:
     def create_processing(
         self,
         *,
+        owner_id: str,
         original_filename: str,
         stored_filename: str,
         file_path: Path,
         file_size_bytes: int = 0,
     ) -> Document:
         document = Document(
+            owner_id=owner_id,
             original_filename=original_filename,
             stored_filename=stored_filename,
             file_path=str(file_path),
@@ -58,19 +60,32 @@ class DocumentService:
         self.session.refresh(document)
         return document
 
-    def list_documents(self, *, page: int = 1, page_size: int = 20) -> tuple[list[Document], int]:
-        total_statement = select(func.count()).select_from(Document)
+    def list_documents(
+        self,
+        *,
+        owner_id: str,
+        page: int = 1,
+        page_size: int = 20,
+    ) -> tuple[list[Document], int]:
+        total_statement = (
+            select(func.count()).select_from(Document).where(Document.owner_id == owner_id)
+        )
         total = self.session.scalar(total_statement) or 0
         statement = (
             select(Document)
+            .where(Document.owner_id == owner_id)
             .order_by(Document.created_at.desc(), Document.id.desc())
             .offset((page - 1) * page_size)
             .limit(page_size)
         )
         return list(self.session.scalars(statement)), total
 
-    def get_document(self, document_id: str) -> Document:
-        document = self.session.get(Document, document_id)
+    def get_document(self, document_id: str, *, owner_id: str) -> Document:
+        statement = select(Document).where(
+            Document.id == document_id,
+            Document.owner_id == owner_id,
+        )
+        document = self.session.scalar(statement)
         if document is None:
             raise DocumentNotFoundError(document_id)
         return document
@@ -93,6 +108,7 @@ class DocumentService:
                 Path(document.file_path),
                 document.original_filename,
                 document.id,
+                owner_id=document.owner_id,
             )
         except DocumentParseError as exc:
             self.mark_failed(document, str(exc))
@@ -110,8 +126,8 @@ class DocumentService:
         self.session.refresh(document)
         return document
 
-    def delete_document(self, document_id: str) -> None:
-        document = self.get_document(document_id)
+    def delete_document(self, document_id: str, *, owner_id: str) -> None:
+        document = self.get_document(document_id, owner_id=owner_id)
 
         self.processor.delete_document_chunks(document.id)
         try:
@@ -125,8 +141,8 @@ class DocumentService:
         self.session.delete(document)
         self.session.commit()
 
-    def reindex_document(self, document_id: str) -> Document:
-        document = self.get_document(document_id)
+    def reindex_document(self, document_id: str, *, owner_id: str) -> Document:
+        document = self.get_document(document_id, owner_id=owner_id)
         file_path = Path(document.file_path)
         if not file_path.is_file():
             self.mark_failed(

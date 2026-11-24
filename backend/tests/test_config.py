@@ -70,3 +70,25 @@ def test_secret_values_are_not_plain_strings() -> None:
     assert settings.google_api_key is not None
     assert str(settings.google_api_key) == "**********"
     assert settings.google_api_key_value == "test-key"
+
+
+def test_production_requires_a_jwt_secret() -> None:
+    """A production boot without a signing key is a misconfiguration, not a 503."""
+    with pytest.raises(ValidationError, match="JWT_SECRET_KEY is required"):
+        Settings(_env_file=None, environment="production")
+
+
+def test_production_accepts_a_configured_jwt_secret() -> None:
+    settings = Settings(
+        _env_file=None,
+        environment="production",
+        jwt_secret_key="x" * 40,
+    )
+
+    assert settings.jwt_secret_key_value == "x" * 40
+
+
+def test_development_runs_without_a_jwt_secret() -> None:
+    settings = Settings(_env_file=None, environment="development")
+
+    assert settings.jwt_secret_key is None

@@ -38,9 +38,15 @@ class Settings(BaseSettings):
     uvicorn_loop: str = "auto"
     uvicorn_reload: bool = False
     cors_origins: str = "http://localhost:3000,http://127.0.0.1:3000"
+    cors_allow_credentials: bool = True
 
     google_api_key: SecretStr | None = None
     openai_api_key: SecretStr | None = None
+
+    jwt_secret_key: SecretStr | None = None
+    jwt_expire_minutes: int = Field(default=60, ge=1, le=1440)
+    auth_rate_limit_per_minute: int = Field(default=10, ge=1, le=120)
+    upload_rate_limit_per_minute: int = Field(default=30, ge=1, le=300)
 
     gemini_model: str = "gemini-2.0-flash"
     openai_chat_model: str = "gpt-3.5-turbo"
@@ -67,6 +73,9 @@ class Settings(BaseSettings):
     default_search_results: int = Field(default=8, gt=0)
     question_search_results: int = Field(default=12, gt=0)
     broad_search_results: int = Field(default=15, gt=0)
+    # Characters kept per citation snippet (P2-04). Long enough to recognise a
+    # passage, short enough that a conversation payload stays small.
+    source_snippet_chars: int = Field(default=280, ge=40, le=2000)
     chat_history_limit: int = Field(default=20, ge=2, le=100)
     llm_temperature: float = Field(default=0.7, ge=0, le=2)
 
@@ -84,6 +93,16 @@ class Settings(BaseSettings):
         if value.is_absolute():
             return value
         return (BACKEND_DIR / value).resolve()
+
+    @field_validator("jwt_secret_key")
+    @classmethod
+    def validate_jwt_secret_key(cls, value: SecretStr | None) -> SecretStr | None:
+        if value is None:
+            return None
+        secret = value.get_secret_value()
+        if len(secret) < 32:
+            raise ValueError("jwt_secret_key must contain at least 32 characters")
+        return value
 
     @field_validator("uvicorn_loop")
     @classmethod
@@ -103,6 +122,17 @@ class Settings(BaseSettings):
     def validate_chunking(self) -> "Settings":
         if self.chunk_overlap >= self.chunk_size:
             raise ValueError("chunk_overlap must be smaller than chunk_size")
+        if self.cors_allow_credentials and "*" in self.cors_origin_list:
+            raise ValueError(
+                "cors_origins cannot contain '*' when credentials are enabled"
+            )
+        # Fail at boot instead of serving 503 from every protected endpoint.
+        if self.environment == "production" and self.jwt_secret_key is None:
+            raise ValueError(
+                "JWT_SECRET_KEY is required when ENVIRONMENT=production. "
+                'Generate one with: python -c "import secrets; '
+                'print(secrets.token_urlsafe(48))"'
+            )
         return self
 
     @property
@@ -119,6 +149,12 @@ class Settings(BaseSettings):
     @property
     def google_api_key_value(self) -> str | None:
         return self.google_api_key.get_secret_value() if self.google_api_key else None
+
+    @property
+    def jwt_secret_key_value(self) -> str:
+        if self.jwt_secret_key is None:
+            raise RuntimeError("JWT secret is not configured.")
+        return self.jwt_secret_key.get_secret_value()
 
     @property
     def openai_api_key_value(self) -> str | None:

@@ -25,6 +25,19 @@ except ImportError:
 
 logger = logging.getLogger(__name__)
 
+
+def chunk_scope(owner_id: str, document_id: str | None = None) -> dict[str, Any]:
+    """Build the Chroma metadata filter for one owner and optional document.
+
+    Every read of the vector store must go through this helper. Filtering only
+    by ``document_id`` would trust the caller to have already proven ownership,
+    so an omitted or wrong check would expose another user's chunks.
+    """
+    if document_id is None:
+        return {"owner_id": owner_id}
+    return {"$and": [{"owner_id": owner_id}, {"document_id": document_id}]}
+
+
 @dataclass(frozen=True)
 class IndexResult:
     """What an indexing run produced, persisted on the document registry."""
@@ -32,6 +45,19 @@ class IndexResult:
     document_id: str
     page_count: int
     chunk_count: int
+
+
+@dataclass(frozen=True)
+class RetrievedChunk:
+    """One vector hit with the metadata needed to build a citation.
+
+    Retrieval used to return bare text, which made it impossible to tell the
+    caller which document and page an excerpt came from (P2-04).
+    """
+
+    text: str
+    metadata: dict[str, Any]
+    distance: float | None = None
 
 
 class DocumentProcessor:
@@ -142,15 +168,22 @@ class DocumentProcessor:
 
         return [0.0] * self.settings.fallback_embedding_dim
 
-    def process_document(self, file_path: Path, filename: str) -> str:
+    def process_document(self, file_path: Path, filename: str, *, owner_id: str) -> str:
         """Parse, chunk and index one upload, returning its new document id."""
-        return self.index_document(file_path, filename, str(uuid.uuid4())).document_id
+        return self.index_document(
+            file_path,
+            filename,
+            str(uuid.uuid4()),
+            owner_id=owner_id,
+        ).document_id
 
     def index_document(
         self,
         file_path: Path,
         filename: str,
         document_id: str,
+        *,
+        owner_id: str,
     ) -> IndexResult:
         """Parse, chunk and index one upload under a caller supplied id."""
         parser = self.parser_registry.resolve(filename)
@@ -174,6 +207,7 @@ class DocumentProcessor:
         for chunk in chunks:
             metadata: dict[str, Any] = {
                 "document_id": document_id,
+                "owner_id": owner_id,
                 "filename": filename,
                 "chunk_index": chunk.chunk_index,
                 "upload_date": upload_date,
@@ -213,25 +247,80 @@ class DocumentProcessor:
         """Remove every vector chunk that belongs to one document."""
         self.collection.delete(where={"document_id": document_id})
 
+    def list_chunks(
+        self,
+        *,
+        owner_id: str,
+        document_id: str | None = None,
+        limit: int = 10,
+    ) -> list[RetrievedChunk]:
+        """Return stored chunks scoped to one owner.
+
+        Used when semantic search finds nothing usable: the caller still needs
+        the document's opening content to answer broad questions.
+        """
+        results = self.collection.get(
+            where=chunk_scope(owner_id, document_id),
+            limit=limit,
+            include=["documents", "metadatas"],
+        )
+        documents = results.get("documents") or []
+        metadatas = results.get("metadatas") or []
+        return [
+            RetrievedChunk(text=text, metadata=dict(metadata or {}))
+            for text, metadata in zip(documents, metadatas, strict=False)
+            if text
+        ]
+
     def search_documents(
         self,
         query: str,
         n_results: int | None = None,
         document_id: str | None = None,
-    ) -> list[tuple[str, float]]:
-        """Search the vector collection and return text-distance pairs."""
-        result_count = n_results or self.settings.default_search_results
+        *,
+        owner_id: str,
+    ) -> list[RetrievedChunk]:
+        """Search the vector collection and return chunks with their metadata.
+
+        ``owner_id`` is mandatory so a future caller cannot silently search
+        across tenants by forgetting the filter.
+        """
+        available = self.collection.count()
+        if available == 0:
+            return []
+
+        requested = n_results or self.settings.default_search_results
         query_params: dict[str, Any] = {
             "query_embeddings": [self.get_embedding(query)],
-            "n_results": result_count,
+            "n_results": min(requested, available),
+            "where": chunk_scope(owner_id, document_id),
+            "include": ["documents", "metadatas", "distances"],
         }
-        if document_id:
-            query_params["where"] = {"document_id": document_id}
 
         results = self.collection.query(**query_params)
         documents = results.get("documents") or [[]]
-        distances = results.get("distances") or [[0.0] * len(documents[0])]
-        return list(zip(documents[0], distances[0], strict=False))
+        metadatas = results.get("metadatas") or [[]]
+        distances = results.get("distances") or [[]]
+        if not documents[0]:
+            return []
+
+        hits: list[RetrievedChunk] = []
+        for text, metadata, distance in zip(
+            documents[0],
+            metadatas[0],
+            distances[0],
+            strict=False,
+        ):
+            if not text:
+                continue
+            hits.append(
+                RetrievedChunk(
+                    text=text,
+                    metadata=dict(metadata or {}),
+                    distance=float(distance),
+                )
+            )
+        return hits
 
 
 @lru_cache

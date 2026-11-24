@@ -1,7 +1,7 @@
 """ORM models for the document registry.
 
 Schema decisions live in ``docs/adr/ADR-004-document-conversation-data-model.md``.
-Users and jobs arrive in later slices.
+Background jobs are not modelled yet; they arrive with S5.
 """
 
 from __future__ import annotations
@@ -9,7 +9,7 @@ from __future__ import annotations
 import json
 import uuid
 from datetime import UTC, datetime
-from typing import Literal
+from typing import Any, Literal
 
 from sqlalchemy import DateTime, ForeignKey, Integer, String, Text
 from sqlalchemy.orm import Mapped, mapped_column, relationship
@@ -18,6 +18,7 @@ from app.db.database import Base
 
 DocumentStatus = Literal["processing", "ready", "failed"]
 ChatRole = Literal["user", "assistant"]
+UserRole = Literal["member", "admin"]
 
 
 def generate_uuid() -> str:
@@ -28,14 +29,41 @@ def utc_now() -> datetime:
     return datetime.now(UTC)
 
 
+class User(Base):
+    """A local account that owns documents and conversations."""
+
+    __tablename__ = "users"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=generate_uuid)
+    email: Mapped[str] = mapped_column(String(320), unique=True, index=True, nullable=False)
+    password_hash: Mapped[str] = mapped_column(String(512), nullable=False)
+    role: Mapped[UserRole] = mapped_column(String(16), default="member", nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utc_now, nullable=False
+    )
+    documents: Mapped[list[Document]] = relationship(
+        back_populates="owner",
+        cascade="all, delete-orphan",
+        passive_deletes=True,
+    )
+    conversations: Mapped[list[Conversation]] = relationship(
+        back_populates="owner",
+        cascade="all, delete-orphan",
+        passive_deletes=True,
+    )
+
+
 class Document(Base):
     """One uploaded document and its indexing state."""
 
     __tablename__ = "documents"
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=generate_uuid)
-    # Populated by the authentication slice (S4); nullable until then.
-    owner_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    owner_id: Mapped[str] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
     original_filename: Mapped[str] = mapped_column(String(512), nullable=False)
     stored_filename: Mapped[str] = mapped_column(String(512), nullable=False)
     file_path: Mapped[str] = mapped_column(String(1024), nullable=False)
@@ -56,6 +84,7 @@ class Document(Base):
         cascade="all, delete-orphan",
         passive_deletes=True,
     )
+    owner: Mapped[User] = relationship(back_populates="documents")
 
     def to_dict(self) -> dict[str, object]:
         return {
@@ -78,7 +107,11 @@ class Conversation(Base):
     __tablename__ = "conversations"
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=generate_uuid)
-    owner_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    owner_id: Mapped[str] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
     document_id: Mapped[str | None] = mapped_column(
         ForeignKey("documents.id", ondelete="CASCADE"),
         nullable=True,
@@ -91,6 +124,7 @@ class Conversation(Base):
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=utc_now, onupdate=utc_now, nullable=False
     )
+    owner: Mapped[User] = relationship(back_populates="conversations")
     document: Mapped[Document | None] = relationship(back_populates="conversations")
     messages: Mapped[list[ChatMessage]] = relationship(
         back_populates="conversation",
@@ -119,11 +153,32 @@ class ChatMessage(Base):
     )
     conversation: Mapped[Conversation] = relationship(back_populates="messages")
 
-    def sources(self) -> list[str]:
+    def sources(self) -> list[dict[str, Any]]:
+        """Return structured citations, tolerating rows written before P2-04.
+
+        Rows persisted earlier hold plain strings. They are mapped to a
+        citation-shaped object with an empty ``document_id`` so old
+        conversations still render their source label instead of losing it.
+        """
         try:
             decoded = json.loads(self.sources_json)
         except (TypeError, ValueError):
             return []
         if not isinstance(decoded, list):
             return []
-        return [item for item in decoded if isinstance(item, str)]
+
+        sources: list[dict[str, Any]] = []
+        for item in decoded:
+            if isinstance(item, dict):
+                sources.append(item)
+            elif isinstance(item, str):
+                sources.append(
+                    {
+                        "document_id": "",
+                        "document_name": item,
+                        "page": None,
+                        "chunk_index": None,
+                        "text_snippet": "",
+                    }
+                )
+        return sources

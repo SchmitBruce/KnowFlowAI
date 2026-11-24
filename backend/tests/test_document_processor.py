@@ -8,6 +8,7 @@ from app.core.config import Settings
 from app.services.document_processor import DocumentProcessor
 
 FileFactory = Callable[..., Path]
+OWNER_ID = "33333333-3333-3333-3333-333333333333"
 
 
 class StubCollection:
@@ -68,7 +69,7 @@ def test_unsupported_suffix_raises_instead_of_indexing_empty_text(tmp_path: Path
     stray.write_text("hello", encoding="utf-8")
 
     with pytest.raises(ValueError, match="Unsupported file type"):
-        processor.process_document(stray, "notes.txt")
+        processor.process_document(stray, "notes.txt", owner_id=OWNER_ID)
 
 
 def test_process_document_records_real_page_numbers(
@@ -84,7 +85,7 @@ def test_process_document_records_real_page_numbers(
     monkeypatch.setattr(processor, "get_embedding", lambda text: [0.1, 0.2])
     pdf_path = make_pdf(["First page retention fact.", "Second page access fact."])
 
-    document_id = processor.process_document(pdf_path, "policy.pdf")
+    document_id = processor.process_document(pdf_path, "policy.pdf", owner_id=OWNER_ID)
 
     assert collection.calls
     call = collection.calls[0]
@@ -94,6 +95,7 @@ def test_process_document_records_real_page_numbers(
     assert [metadata["page_number"] for metadata in metadatas] == [1, 2]
     assert [metadata["chunk_index"] for metadata in metadatas] == [0, 1]
     assert {metadata["document_id"] for metadata in metadatas} == {document_id}
+    assert {metadata["owner_id"] for metadata in metadatas} == {OWNER_ID}
 
 
 def test_process_document_omits_page_number_for_unpaginated_docx(
@@ -109,7 +111,7 @@ def test_process_document_omits_page_number_for_unpaginated_docx(
     monkeypatch.setattr(processor, "get_embedding", lambda text: [0.1, 0.2])
     docx_path = make_docx(["Release checklist", "Every release must pass the gate."])
 
-    processor.process_document(docx_path, "checklist.docx")
+    processor.process_document(docx_path, "checklist.docx", owner_id=OWNER_ID)
 
     metadata = collection.calls[0]["metadatas"][0]
     assert "page_number" not in metadata

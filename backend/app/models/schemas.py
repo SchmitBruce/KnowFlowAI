@@ -1,7 +1,45 @@
 from datetime import datetime
 from typing import Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
+
+
+class RegisterRequest(BaseModel):
+    email: str = Field(min_length=3, max_length=320)
+    password: str = Field(min_length=12, max_length=128)
+
+    @field_validator("email")
+    @classmethod
+    def normalize_email(cls, value: str) -> str:
+        normalized = value.strip().lower()
+        local, separator, domain = normalized.partition("@")
+        if not separator or not local or "." not in domain or domain.startswith("."):
+            raise ValueError("A valid email address is required.")
+        return normalized
+
+
+class LoginRequest(BaseModel):
+    email: str = Field(min_length=3, max_length=320)
+    password: str = Field(min_length=1, max_length=128)
+
+    @field_validator("email")
+    @classmethod
+    def normalize_email(cls, value: str) -> str:
+        return value.strip().lower()
+
+
+class UserResponse(BaseModel):
+    id: str
+    email: str
+    role: Literal["member", "admin"]
+    created_at: datetime
+
+
+class TokenResponse(BaseModel):
+    access_token: str
+    token_type: Literal["bearer"] = "bearer"
+    expires_in: int
+    user: UserResponse
 
 
 class ChatMessage(BaseModel):
@@ -15,17 +53,32 @@ class ChatRequest(BaseModel):
     document_id: str | None = None
 
 
+class SourceChunk(BaseModel):
+    """One retrieved chunk behind an answer (P2-04).
+
+    ``page`` is ``None`` for formats without physical pagination, such as DOCX.
+    It is never coerced to ``0``: page 1 is a real address, so a zero would
+    fabricate a citation the document does not have.
+    """
+
+    document_id: str
+    document_name: str
+    page: int | None = None
+    chunk_index: int | None = None
+    text_snippet: str
+
+
 class ChatResponse(BaseModel):
     response: str
     conversation_id: str
-    sources: list[str] = Field(default_factory=list)
+    sources: list[SourceChunk] = Field(default_factory=list)
 
 
 class ChatMessageResponse(BaseModel):
     id: str
     role: Literal["user", "assistant"]
     content: str
-    sources: list[str] = Field(default_factory=list)
+    sources: list[SourceChunk] = Field(default_factory=list)
     created_at: datetime
 
 

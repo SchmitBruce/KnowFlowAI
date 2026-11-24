@@ -5,9 +5,13 @@ from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
+from sqlalchemy.orm import Session, object_session
 
 from app.core.config import Settings
+from app.core.dependencies import get_current_user
+from app.core.rate_limit import rate_limiter
 from app.db.database import Database, get_db
+from app.db.models import User
 from app.main import app
 from app.parsers.base import CorruptDocumentError
 from app.routers import documents
@@ -20,10 +24,19 @@ class FakeProcessor:
 
     def __init__(self) -> None:
         self.indexed: list[tuple[Path, str, str]] = []
+        self.index_owners: list[str] = []
         self.deleted: list[str] = []
 
-    def index_document(self, file_path: Path, filename: str, document_id: str) -> IndexResult:
+    def index_document(
+        self,
+        file_path: Path,
+        filename: str,
+        document_id: str,
+        *,
+        owner_id: str,
+    ) -> IndexResult:
         self.indexed.append((file_path, filename, document_id))
+        self.index_owners.append(owner_id)
         return IndexResult(document_id=document_id, page_count=2, chunk_count=3)
 
     def delete_document_chunks(self, document_id: str) -> None:
@@ -31,7 +44,14 @@ class FakeProcessor:
 
 
 class CorruptProcessor(FakeProcessor):
-    def index_document(self, file_path: Path, filename: str, document_id: str) -> IndexResult:
+    def index_document(
+        self,
+        file_path: Path,
+        filename: str,
+        document_id: str,
+        *,
+        owner_id: str,
+    ) -> IndexResult:
         raise CorruptDocumentError("The PDF file could not be parsed.")
 
 
@@ -49,11 +69,21 @@ def api(
     database = Database(f"sqlite:///{(tmp_path / 'registry.db').as_posix()}")
     database.create_all()
     session = database.session()
+    user = User(
+        email="owner@example.com",
+        password_hash="not-used",
+        role="member",
+    )
+    session.add(user)
+    session.commit()
+    session.refresh(user)
+    rate_limiter.reset()
 
     def override_get_db() -> Iterator[object]:
         yield session
 
     app.dependency_overrides[get_db] = override_get_db
+    app.dependency_overrides[get_current_user] = lambda: user
     client = TestClient(app)
     try:
         yield client, processor, settings, settings.upload_dir
@@ -80,6 +110,7 @@ def test_upload_registers_document_and_indexes_it(api) -> None:
     document_id = payload["document_id"]
     assert processor.indexed[0][1] == "policy.pdf"
     assert processor.indexed[0][2] == document_id
+    assert processor.index_owners[0], "the owner must be handed to the indexer"
     assert list(upload_dir.iterdir())
 
     listing = client.get("/api/documents").json()
@@ -157,13 +188,72 @@ def test_upload_rejects_unknown_extension(api) -> None:
     assert client.get("/api/documents").json()["total"] == 0
 
 
+def test_upload_rejects_mime_mismatch(api) -> None:
+    client, processor, _, upload_dir = api
+
+    response = client.post(
+        "/api/documents/upload",
+        files={"file": ("policy.pdf", b"%PDF-1.7 body", "text/plain")},
+    )
+
+    assert response.status_code == 415
+    assert client.get("/api/documents").json()["total"] == 0
+    assert not processor.indexed
+    assert not upload_dir.exists() or list(upload_dir.iterdir()) == []
+
+
+def test_upload_rejects_forged_content_signature(api) -> None:
+    client, processor, _, upload_dir = api
+
+    response = client.post(
+        "/api/documents/upload",
+        files={"file": ("policy.pdf", b"not a pdf", "application/pdf")},
+    )
+
+    assert response.status_code == 415
+    assert "does not match" in response.json()["detail"]
+    assert not processor.indexed
+    assert not upload_dir.exists() or list(upload_dir.iterdir()) == []
+
+
+def test_upload_uses_only_the_basename_from_a_path_traversal_filename(api) -> None:
+    client, _, _, upload_dir = api
+
+    payload = _upload(client, "../../outside.pdf")
+
+    assert payload["filename"] == "outside.pdf"
+    assert len(list(upload_dir.iterdir())) == 1
+    assert not (upload_dir.parent / "outside.pdf").exists()
+
+
+def test_upload_is_rate_limited_per_user(api) -> None:
+    client, _, settings, _ = api
+    settings.upload_rate_limit_per_minute = 1
+
+    first = _upload(client, "first.pdf")
+    second = client.post(
+        "/api/documents/upload",
+        files={"file": ("second.pdf", b"%PDF-1.7 body", "application/pdf")},
+    )
+
+    assert first["document_id"]
+    assert second.status_code == 429
+    assert "Retry-After" in second.headers
+
+
 def test_upload_marks_record_failed_when_file_is_too_large(api) -> None:
     client, _, settings, upload_dir = api
     settings.max_upload_size_mb = 1
 
     response = client.post(
         "/api/documents/upload",
-        files={"file": ("large.pdf", b"x" * (1024 * 1024 + 1), "application/pdf")},
+        files={
+            "file": (
+                "large.pdf",
+                b"%PDF-" + b"x" * (1024 * 1024 + 1),
+                "application/pdf",
+            )
+        },
     )
 
     assert response.status_code == 413
@@ -237,3 +327,30 @@ def test_unknown_document_returns_404(api) -> None:
     assert client.get("/api/documents/missing").status_code == 404
     assert client.delete("/api/documents/missing").status_code == 404
     assert client.post("/api/documents/missing/reindex").status_code == 404
+
+
+def test_user_cannot_access_another_users_document(api) -> None:
+    client, _, _, _ = api
+    document_id = _upload(client)["document_id"]
+    owner = app.dependency_overrides[get_current_user]()
+    session = object_session(owner)
+    assert isinstance(session, Session)
+    intruder = User(
+        email="intruder@example.com",
+        password_hash="not-used",
+        role="member",
+    )
+    session.add(intruder)
+    session.commit()
+    app.dependency_overrides[get_current_user] = lambda: intruder
+
+    listing = client.get("/api/documents")
+    detail = client.get(f"/api/documents/{document_id}")
+    delete = client.delete(f"/api/documents/{document_id}")
+    reindex = client.post(f"/api/documents/{document_id}/reindex")
+
+    assert listing.status_code == 200
+    assert listing.json()["total"] == 0
+    assert detail.status_code == 404
+    assert delete.status_code == 404
+    assert reindex.status_code == 404
