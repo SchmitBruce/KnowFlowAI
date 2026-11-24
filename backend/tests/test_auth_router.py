@@ -9,6 +9,7 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.core.config import get_settings
+from app.core.rate_limit import rate_limiter
 from app.db.database import Database, get_db
 from app.db.models import User
 from app.main import app
@@ -96,3 +97,26 @@ def test_authentication_failures_are_reported_safely(auth_api) -> None:
     assert unauthorized.status_code == 401
     assert invalid_token.status_code == 401
     assert session.scalar(select(func.count()).select_from(User)) == 1
+
+
+def test_login_is_rate_limited_per_client(auth_api) -> None:
+    client, _, _ = auth_api
+    client.post(
+        "/api/auth/register",
+        json={"email": "limits@example.com", "password": "strong-password-123"},
+    )
+    rate_limiter.reset()
+    get_settings().auth_rate_limit_per_minute = 1
+
+    first = client.post(
+        "/api/auth/login",
+        json={"email": "limits@example.com", "password": "strong-password-123"},
+    )
+    second = client.post(
+        "/api/auth/login",
+        json={"email": "limits@example.com", "password": "strong-password-123"},
+    )
+
+    assert first.status_code == 200
+    assert second.status_code == 429
+    assert int(second.headers["Retry-After"]) >= 1

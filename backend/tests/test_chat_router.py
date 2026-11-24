@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Iterator
 from pathlib import Path
 
@@ -30,6 +31,7 @@ class FakeRagService:
         self.histories: list[list[dict[str, str]]] = []
         self.document_ids: list[str | None] = []
         self.owner_ids: list[str] = []
+        self.in_event_loop: list[bool] = []
 
     def query(
         self,
@@ -42,6 +44,13 @@ class FakeRagService:
         self.histories.append(history)
         self.document_ids.append(document_id)
         self.owner_ids.append(owner_id)
+        try:
+            asyncio.get_running_loop()
+        except RuntimeError:
+            self.in_event_loop.append(False)
+        else:
+            # Running inline on the event loop blocks every other request.
+            self.in_event_loop.append(True)
         if self.error is not None:
             raise self.error
         return f"Answer to: {message}", [CITED_SOURCE]
@@ -303,3 +312,15 @@ def test_rag_failure_rolls_back_a_new_conversation(
 
     assert response.status_code == 500
     assert session.scalar(select(func.count()).select_from(Conversation)) == 0
+
+
+def test_batch_chat_runs_retrieval_outside_the_event_loop(
+    chat_api: tuple[TestClient, FakeRagService, Session, Database],
+) -> None:
+    """KF-006: a blocking RAG call must not stall the event loop."""
+    client, fake_rag, _, _ = chat_api
+
+    response = client.post("/api/chat/", json={"message": "Hello"})
+
+    assert response.status_code == 200
+    assert fake_rag.in_event_loop == [False]

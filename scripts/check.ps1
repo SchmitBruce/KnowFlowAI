@@ -1,5 +1,8 @@
 param(
-    [switch]$SkipFrontend
+    [switch]$SkipFrontend,
+    # Browser smoke test needs a downloaded Chromium, so it stays opt-in and
+    # outside the default gate (same reason CI does not run it yet).
+    [switch]$RunE2E
 )
 
 $ErrorActionPreference = "Stop"
@@ -33,6 +36,11 @@ try {
 
             npm run build
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+            if ($RunE2E) {
+                npm run test:e2e
+                if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            }
         }
         finally {
             Pop-Location

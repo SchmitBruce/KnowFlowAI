@@ -1,20 +1,42 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import './App.css';
 import AuthPanel from './AuthPanel';
-import { api, apiErrorMessage, getAccessToken, loadSession, signOut, subscribeSession } from './auth';
-import { apiUrl } from './config';
+import Composer from './Composer';
+import MessageList from './MessageList';
+import Sidebar from './Sidebar';
+import { apiErrorMessage, getAccessToken, loadSession, signOut, subscribeSession } from './auth';
+import { streamAnswer } from './chatStream';
+import {
+  deleteConversation,
+  deleteDocument,
+  getConversation,
+  listConversations,
+  listDocuments,
+  reindexDocument,
+  renameConversation,
+  uploadDocument,
+} from './data';
+
+const ALLOWED_EXTENSIONS = ['.pdf', '.docx'];
 
 function App() {
   const [session, setSession] = useState(loadSession);
   const [authNotice, setAuthNotice] = useState('');
+  const [documents, setDocuments] = useState([]);
+  const [conversations, setConversations] = useState([]);
+  const [activeDocumentId, setActiveDocumentId] = useState(null);
+  const [activeConversationId, setActiveConversationId] = useState(null);
   const [messages, setMessages] = useState([]);
-  const [inputMessage, setInputMessage] = useState('');
-  const [conversationId, setConversationId] = useState(null);
-  const [currentDocumentId, setCurrentDocumentId] = useState(null);
+  const [input, setInput] = useState('');
+  const [streaming, setStreaming] = useState(false);
   const [uploading, setUploading] = useState(false);
-  const [loading, setLoading] = useState(false);
-  const messagesEndRef = useRef(null);
-  const fileInputRef = useRef(null);
+  const [busyDocumentId, setBusyDocumentId] = useState(null);
+  const [loadingConversation, setLoadingConversation] = useState(false);
+  const [error, setError] = useState(null);
+
+  const abortRef = useRef(null);
+  const endRef = useRef(null);
+  const uploadInputRef = useRef(null);
 
   useEffect(
     () =>
@@ -25,271 +47,357 @@ function App() {
           return;
         }
         setMessages([]);
-        setConversationId(null);
-        setCurrentDocumentId(null);
+        setConversations([]);
+        setDocuments([]);
+        setActiveConversationId(null);
+        setActiveDocumentId(null);
+        setError(null);
         setAuthNotice(reason === 'expired' ? 'Your session expired. Sign in again.' : '');
       }),
     []
   );
 
-  const scrollToBottom = () => {
-    messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
-  };
+  useEffect(() => {
+    if (!session) return undefined;
+    let cancelled = false;
+
+    (async () => {
+      try {
+        const [documentPage, conversationPage] = await Promise.all([
+          listDocuments(),
+          listConversations(),
+        ]);
+        if (cancelled) return;
+        setDocuments(documentPage.documents || []);
+        setConversations(conversationPage.conversations || []);
+      } catch (loadError) {
+        if (!cancelled && getAccessToken()) {
+          setError({ message: apiErrorMessage(loadError) });
+        }
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [session]);
 
   useEffect(() => {
-    scrollToBottom();
+    const node = endRef.current;
+    if (node && typeof node.scrollIntoView === 'function') {
+      node.scrollIntoView({ behavior: 'smooth' });
+    }
   }, [messages]);
 
-  const handleFileUpload = async (event) => {
-    const file = event.target.files[0];
-    if (!file) return;
+  const patchMessage = (key, patch) => {
+    setMessages((previous) =>
+      previous.map((message) => (message.key === key ? { ...message, ...patch } : message))
+    );
+  };
 
-    // Backend accepts PDF and DOCX only; .doc is rejected with 415.
-    const allowedTypes = ['.pdf', '.docx'];
-    const fileExt = '.' + file.name.split('.').pop().toLowerCase();
-    if (!allowedTypes.includes(fileExt)) {
-      alert('Please upload a PDF or DOCX file');
+  const appendToken = (key, text) => {
+    setMessages((previous) =>
+      previous.map((message) =>
+        message.key === key ? { ...message, content: message.content + text } : message
+      )
+    );
+  };
+
+  const refreshDocuments = async () => {
+    const page = await listDocuments();
+    setDocuments(page.documents || []);
+  };
+
+  const refreshConversations = async () => {
+    const page = await listConversations();
+    setConversations(page.conversations || []);
+  };
+
+  const send = async (rawText) => {
+    const question = rawText.trim();
+    if (!question || streaming) return;
+
+    setError(null);
+    setInput('');
+
+    const stamp = Date.now();
+    const assistantKey = `assistant-${stamp}`;
+    setMessages((previous) => [
+      ...previous,
+      { key: `user-${stamp}`, role: 'user', content: question, sources: [] },
+      {
+        key: assistantKey,
+        role: 'assistant',
+        content: '',
+        sources: [],
+        status: 'streaming',
+        question,
+      },
+    ]);
+
+    const controller = new AbortController();
+    abortRef.current = controller;
+    setStreaming(true);
+
+    try {
+      await streamAnswer({
+        message: question,
+        conversationId: activeConversationId,
+        documentId: activeDocumentId,
+        signal: controller.signal,
+        onEvent: (event, data) => {
+          if (!data) return;
+          if (event === 'start') {
+            setActiveConversationId(data.conversation_id);
+          } else if (event === 'sources') {
+            patchMessage(assistantKey, { sources: data.sources || [] });
+          } else if (event === 'token') {
+            appendToken(assistantKey, data.text || '');
+          } else if (event === 'error') {
+            patchMessage(assistantKey, {
+              status: 'error',
+              error: data.message || 'The answer could not be generated.',
+            });
+          } else if (event === 'close') {
+            const complete = data.finish_reason === 'complete';
+            patchMessage(assistantKey, {
+              status: complete ? 'done' : 'error',
+              error: complete ? undefined : 'The answer could not be completed.',
+              messageId: data.message_id,
+            });
+          }
+        },
+      });
+    } catch (streamError) {
+      if (streamError && streamError.name === 'AbortError') {
+        patchMessage(assistantKey, { status: 'cancelled' });
+      } else if (!getAccessToken()) {
+        return; // The session was cleared; the login screen takes over.
+      } else {
+        patchMessage(assistantKey, {
+          status: 'error',
+          error: apiErrorMessage(streamError),
+        });
+      }
+    } finally {
+      abortRef.current = null;
+      setStreaming(false);
+      if (getAccessToken()) {
+        try {
+          await refreshConversations();
+        } catch (refreshError) {
+          // A failed sidebar refresh must not hide the answer that just arrived.
+        }
+      }
+    }
+  };
+
+  const cancel = () => {
+    if (abortRef.current) abortRef.current.abort();
+  };
+
+  const retry = (question) => {
+    setMessages((previous) => {
+      const next = previous.slice();
+      const last = next[next.length - 1];
+      if (last && last.role === 'assistant' && last.status === 'error') next.pop();
+      const lastUser = next[next.length - 1];
+      if (lastUser && lastUser.role === 'user') next.pop();
+      return next;
+    });
+    send(question);
+  };
+
+  const startNewChat = () => {
+    if (streaming) return;
+    setMessages([]);
+    setActiveConversationId(null);
+    setError(null);
+  };
+
+  const selectDocument = (documentId) => {
+    if (streaming) return;
+    // A conversation cannot switch documents (409), so picking a document
+    // starts a fresh thread instead of reusing the previous one (KF-011).
+    setActiveDocumentId(documentId);
+    setActiveConversationId(null);
+    setMessages([]);
+    setError(null);
+  };
+
+  const handleUpload = async (file) => {
+    if (!file) return;
+    const extension = `.${file.name.split('.').pop().toLowerCase()}`;
+    if (!ALLOWED_EXTENSIONS.includes(extension)) {
+      setError({ message: 'Please upload a PDF or DOCX file.' });
       return;
     }
 
     setUploading(true);
-    const formData = new FormData();
-    formData.append('file', file);
-
+    setError(null);
     try {
-      const response = await api.post(
-        apiUrl('/api/documents/upload'),
-        formData,
-        {
-          timeout: 120000, // 2 minutes timeout for large files
-        }
-      );
-
-      // Store the document_id for future queries
-      setCurrentDocumentId(response.data.document_id);
-      addMessage('assistant', `✅ Document "${response.data.filename}" uploaded and processed successfully! You can now ask questions about it.`);
-    } catch (error) {
-      console.error('Upload error:', error);
-      if (!getAccessToken()) return;
-      addMessage(
-        'assistant',
-        `❌ Error uploading document: ${apiErrorMessage(error, {
-          timeoutMessage: 'Upload timeout - file might be too large. Please try a smaller file.',
-        })}`
-      );
+      const created = await uploadDocument(file);
+      await refreshDocuments();
+      await refreshConversations();
+      setActiveDocumentId(created.document_id);
+      setActiveConversationId(null);
+      setMessages([]);
+    } catch (uploadError) {
+      if (getAccessToken()) {
+        setError({
+          message: apiErrorMessage(uploadError, {
+            timeoutMessage: 'Upload timeout - file might be too large. Please try a smaller file.',
+          }),
+        });
+      }
     } finally {
       setUploading(false);
-      if (fileInputRef.current) {
-        fileInputRef.current.value = '';
-      }
     }
   };
 
-  const addMessage = (role, content, sources = []) => {
-    setMessages((prev) => [...prev, { role, content, sources, timestamp: new Date() }]);
-  };
-
-  const sendMessage = async () => {
-    if (!inputMessage.trim()) return;
-
-    const userMessage = inputMessage.trim();
-    setInputMessage('');
-    addMessage('user', userMessage);
-    setLoading(true);
-
+  const handleDeleteDocument = async (document) => {
+    if (!window.confirm(`Delete "${document.filename}"? This cannot be undone.`)) return;
+    setBusyDocumentId(document.id);
+    setError(null);
     try {
-      const response = await api.post(apiUrl('/api/chat/'), {
-        message: userMessage,
-        conversation_id: conversationId,
-        document_id: currentDocumentId, // Send current document_id to filter queries
-      }, {
-        timeout: 60000, // 60 seconds timeout
-      });
-
-      addMessage('assistant', response.data.response, response.data.sources || []);
-
-      if (!conversationId) {
-        setConversationId(response.data.conversation_id);
+      await deleteDocument(document.id);
+      await refreshDocuments();
+      await refreshConversations();
+      if (activeDocumentId === document.id) {
+        setActiveDocumentId(null);
+        setActiveConversationId(null);
+        setMessages([]);
       }
-    } catch (error) {
-      console.error('Chat error:', error);
-      if (!getAccessToken()) return;
-      addMessage(
-        'assistant',
-        `❌ Error: ${apiErrorMessage(error, {
-          timeoutMessage: 'Request timeout. The server is taking too long to respond.',
-        })}`
-      );
+    } catch (deleteError) {
+      if (getAccessToken()) setError({ message: apiErrorMessage(deleteError) });
     } finally {
-      setLoading(false);
+      setBusyDocumentId(null);
     }
   };
 
-  const handleKeyPress = (e) => {
-    if (e.key === 'Enter' && !e.shiftKey) {
-      e.preventDefault();
-      sendMessage();
+  const handleReindexDocument = async (documentId) => {
+    setBusyDocumentId(documentId);
+    setError(null);
+    try {
+      await reindexDocument(documentId);
+      await refreshDocuments();
+    } catch (reindexError) {
+      if (getAccessToken()) setError({ message: apiErrorMessage(reindexError) });
+    } finally {
+      setBusyDocumentId(null);
     }
   };
 
-  const handleTextareaChange = (e) => {
-    setInputMessage(e.target.value);
-    // Auto-resize textarea
-    e.target.style.height = 'auto';
-    e.target.style.height = e.target.scrollHeight + 'px';
+  const selectConversation = async (conversationId) => {
+    if (streaming || loadingConversation) return;
+    setLoadingConversation(true);
+    setError(null);
+    try {
+      const conversation = await getConversation(conversationId);
+      setActiveConversationId(conversation.id);
+      setActiveDocumentId(conversation.document_id || null);
+      setMessages(
+        (conversation.messages || []).map((message) => ({
+          key: message.id,
+          role: message.role,
+          content: message.content,
+          sources: message.sources || [],
+          status: 'done',
+        }))
+      );
+    } catch (loadError) {
+      if (getAccessToken()) setError({ message: apiErrorMessage(loadError) });
+    } finally {
+      setLoadingConversation(false);
+    }
+  };
+
+  const handleRenameConversation = async (conversationId, title) => {
+    try {
+      await renameConversation(conversationId, title);
+      await refreshConversations();
+    } catch (renameError) {
+      if (getAccessToken()) setError({ message: apiErrorMessage(renameError) });
+    }
+  };
+
+  const handleDeleteConversation = async (conversation) => {
+    if (!window.confirm(`Delete "${conversation.title}"? This cannot be undone.`)) return;
+    setError(null);
+    try {
+      await deleteConversation(conversation.id);
+      await refreshConversations();
+      if (activeConversationId === conversation.id) {
+        setActiveConversationId(null);
+        setMessages([]);
+      }
+    } catch (deleteError) {
+      if (getAccessToken()) setError({ message: apiErrorMessage(deleteError) });
+    }
   };
 
   if (!session) {
     return <AuthPanel notice={authNotice} onAuthenticated={() => setAuthNotice('')} />;
   }
 
+  const busy = streaming || loadingConversation;
+
   return (
     <div className="app">
-      <div className="sidebar">
-        <div className="sidebar-header">
-          <button className="new-chat-btn" onClick={() => {
-            setMessages([]);
-            setConversationId(null);
-            setCurrentDocumentId(null);
-          }}>
-            <span>+</span> New Chat
-          </button>
-        </div>
-        <div className="sidebar-content">
-          <input
-            type="file"
-            ref={fileInputRef}
-            onChange={handleFileUpload}
-            accept=".pdf,.docx"
-            style={{ display: 'none' }}
-            id="file-upload"
-          />
-          <div className="upload-btn-sidebar" onClick={() => fileInputRef.current?.click()}>
-            {uploading ? '⏳ Uploading...' : '📄 Upload Document'}
-          </div>
-        </div>
-        <div className="sidebar-footer">
-          <span className="user-email" title={session.user.email}>
-            {session.user.email}
-          </span>
-          <button type="button" className="sign-out-btn" onClick={signOut}>
-            Sign out
-          </button>
-        </div>
-      </div>
+      <Sidebar
+        session={session}
+        documents={documents}
+        conversations={conversations}
+        activeDocumentId={activeDocumentId}
+        activeConversationId={activeConversationId}
+        uploading={uploading}
+        busyDocumentId={busyDocumentId}
+        busy={busy}
+        fileInputRef={uploadInputRef}
+        onNewChat={startNewChat}
+        onUpload={handleUpload}
+        onSelectDocument={selectDocument}
+        onDeleteDocument={handleDeleteDocument}
+        onReindexDocument={handleReindexDocument}
+        onSelectConversation={selectConversation}
+        onRenameConversation={handleRenameConversation}
+        onDeleteConversation={handleDeleteConversation}
+        onSignOut={signOut}
+      />
 
       <div className="main-container">
-        <div className="messages-container">
-          {messages.length === 0 && (
-            <div className="welcome-screen">
-              <div className="welcome-content">
-                <h1>Document Chatbot</h1>
-                <p>Upload a document and ask questions about it</p>
-                <div className="suggestions">
-                  <div className="suggestion-card" onClick={() => fileInputRef.current?.click()}>
-                    <span>📄</span>
-                    <span>Upload a document</span>
-                  </div>
-                </div>
-              </div>
-            </div>
-          )}
-          {messages.map((msg, index) => (
-            <div key={index} className={`message-wrapper ${msg.role}`}>
-              <div className="message-avatar">
-                {msg.role === 'user' ? (
-                  <svg width="20" height="20" viewBox="0 0 20 20" fill="currentColor">
-                    <path d="M10 10a3 3 0 100-6 3 3 0 000 6zm0 2c-2.67 0-8 1.34-8 4v2h16v-2c0-2.66-5.33-4-8-4z" />
-                  </svg>
-                ) : (
-                  <svg width="20" height="20" viewBox="0 0 20 20" fill="currentColor">
-                    <path d="M9 2a1 1 0 000 2h2a1 1 0 100-2H9z" fillRule="evenodd" />
-                    <path fillRule="evenodd" d="M4 5a2 2 0 012-2 3 3 0 003 3h2a3 3 0 003-3 2 2 0 012 2v11a2 2 0 01-2 2H6a2 2 0 01-2-2V5zm9.707 5.707a1 1 0 00-1.414-1.414L9 12.586l-1.293-1.293a1 1 0 00-1.414 1.414l2 2a1 1 0 001.414 0l4-4z" clipRule="evenodd" />
-                  </svg>
-                )}
-              </div>
-              <div className="message-bubble">
-                <div className="message-text">{msg.content}</div>
-                {msg.sources?.length > 0 && (
-                  <div className="message-sources">
-                    {msg.sources.map((source, sourceIndex) => (
-                      <details
-                        className="source-chip"
-                        key={`${source.document_id || 'legacy'}-${source.chunk_index ?? 'x'}-${sourceIndex}`}
-                      >
-                        <summary>
-                          <span className="source-index">[{sourceIndex + 1}]</span>
-                          <span className="source-name">{source.document_name}</span>
-                          {typeof source.page === 'number' && (
-                            <span className="source-page">p. {source.page}</span>
-                          )}
-                        </summary>
-                        {source.text_snippet ? (
-                          <p className="source-snippet">{source.text_snippet}</p>
-                        ) : null}
-                      </details>
-                    ))}
-                  </div>
-                )}
-              </div>
-            </div>
-          ))}
-          {loading && (
-            <div className="message-wrapper assistant">
-              <div className="message-avatar">
-                <svg width="20" height="20" viewBox="0 0 20 20" fill="currentColor">
-                  <path d="M9 2a1 1 0 000 2h2a1 1 0 100-2H9z" fillRule="evenodd" />
-                  <path fillRule="evenodd" d="M4 5a2 2 0 012-2 3 3 0 003 3h2a3 3 0 003-3 2 2 0 012 2v11a2 2 0 01-2 2H6a2 2 0 01-2-2V5zm9.707 5.707a1 1 0 00-1.414-1.414L9 12.586l-1.293-1.293a1 1 0 00-1.414 1.414l2 2a1 1 0 001.414 0l4-4z" clipRule="evenodd" />
-                </svg>
-              </div>
-              <div className="message-bubble">
-                <div className="typing-indicator">
-                  <span></span>
-                  <span></span>
-                  <span></span>
-                </div>
-              </div>
-            </div>
-          )}
-          <div ref={messagesEndRef} />
-        </div>
-
-        <div className="input-wrapper">
-          <div className="input-box">
+        {error ? (
+          <div className="banner banner-error" role="alert">
+            <span>{error.message}</span>
             <button
-              className="attach-button"
-              onClick={() => fileInputRef.current?.click()}
-              disabled={uploading || loading}
-              title="Upload Document"
+              type="button"
+              className="icon-button"
+              aria-label="Dismiss error"
+              onClick={() => setError(null)}
             >
-              <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                <path d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48"></path>
-              </svg>
-            </button>
-            <textarea
-              value={inputMessage}
-              onChange={handleTextareaChange}
-              onKeyDown={handleKeyPress}
-              placeholder="Message Document Chatbot..."
-              rows="1"
-              disabled={loading}
-            />
-            <button
-              className="send-button"
-              onClick={sendMessage}
-              disabled={loading || !inputMessage.trim()}
-            >
-              <svg width="16" height="16" viewBox="0 0 16 16" fill="none">
-                <path d="M.5 1.163A1 1 0 011.97.28l12.868 6.837a1 1 0 010 1.766L1.969 15.72A1 1 0 01.5 14.836V10.33a1 1 0 01.816-.983L8.5 8 1.316 6.653A1 1 0 01.5 5.67V1.163z" fill="currentColor" />
-              </svg>
+              ×
             </button>
           </div>
-          <p className="input-footer">Document Chatbot can make mistakes. Check important info.</p>
-        </div>
+        ) : null}
+
+        <MessageList
+          messages={messages}
+          onRetry={retry}
+          onUploadClick={() => uploadInputRef.current && uploadInputRef.current.click()}
+          endRef={endRef}
+        />
+
+        <Composer
+          value={input}
+          onChange={setInput}
+          onSend={() => send(input)}
+          onCancel={cancel}
+          streaming={streaming}
+          disabled={loadingConversation}
+        />
       </div>
     </div>
   );
 }
 
 export default App;
-

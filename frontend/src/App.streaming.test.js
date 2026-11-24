@@ -1,0 +1,151 @@
+import React from 'react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import App from './App';
+import { streamAnswer } from './chatStream';
+import { listConversations, listDocuments } from './data';
+
+jest.mock('./chatStream', () => ({ streamAnswer: jest.fn() }));
+jest.mock('./data', () => ({
+  listDocuments: jest.fn(),
+  listConversations: jest.fn(),
+  getConversation: jest.fn(),
+  uploadDocument: jest.fn(),
+  deleteDocument: jest.fn(),
+  reindexDocument: jest.fn(),
+  renameConversation: jest.fn(),
+  deleteConversation: jest.fn(),
+}));
+
+const DOCUMENT = {
+  id: 'doc-1',
+  filename: 'policy.pdf',
+  status: 'ready',
+  file_size_bytes: 1024,
+  page_count: 1,
+  chunk_count: 2,
+  error_message: null,
+};
+
+function signIn() {
+  window.localStorage.setItem('knowflow.access_token', 'token-123');
+  window.localStorage.setItem(
+    'knowflow.user',
+    JSON.stringify({ id: 'user-1', email: 'ada@example.com', role: 'member' })
+  );
+}
+
+async function renderApp() {
+  // The initial load resolves after render(); awaiting it inside act keeps the
+  // sidebar updates accounted for.
+  await act(async () => {
+    render(<App />);
+  });
+  await screen.findByText('policy.pdf');
+}
+
+async function sendQuestion(text) {
+  const box = screen.getByRole('textbox', { name: 'Message' });
+  await userEvent.type(box, text);
+  // fireEvent keeps the click inside this act scope; the handler is async and
+  // its updates land after the event returns.
+  await act(async () => {
+    fireEvent.click(screen.getByRole('button', { name: 'Send message' }));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  });
+}
+
+beforeEach(() => {
+  jest.clearAllMocks();
+  window.localStorage.clear();
+  listDocuments.mockResolvedValue({ documents: [DOCUMENT], total: 1, page: 1, page_size: 20 });
+  listConversations.mockResolvedValue({ conversations: [], total: 0 });
+});
+
+afterEach(() => {
+  window.localStorage.clear();
+});
+
+describe('App streaming flow', () => {
+  it('renders streamed tokens and citations', async () => {
+    signIn();
+    streamAnswer.mockImplementation(async ({ onEvent }) => {
+      onEvent('start', { conversation_id: 'conv-1' });
+      onEvent('sources', {
+        sources: [
+          {
+            document_id: 'doc-1',
+            document_name: 'policy.pdf',
+            page: 2,
+            chunk_index: 3,
+            text_snippet: 'Records are retained for seven years.',
+          },
+        ],
+      });
+      onEvent('token', { text: 'Retention is ' });
+      onEvent('token', { text: 'seven years [1].' });
+      onEvent('close', { finish_reason: 'complete', message_id: 'm-1' });
+    });
+
+    await renderApp();
+
+    await sendQuestion('How long is retention?');
+
+    expect(await screen.findByText(/Retention is seven years/)).toBeInTheDocument();
+    expect(screen.getByText('[1]')).toBeInTheDocument();
+    expect(screen.getByText('Records are retained for seven years.')).toBeInTheDocument();
+    expect(streamAnswer).toHaveBeenCalledWith(
+      expect.objectContaining({
+        message: 'How long is retention?',
+        conversationId: null,
+        documentId: null,
+      })
+    );
+  });
+
+  it('shows a retry after a failed stream', async () => {
+    signIn();
+    streamAnswer.mockRejectedValue(new Error('Network Error'));
+
+    await renderApp();
+
+    await sendQuestion('Will this fail?');
+
+    expect(await screen.findByRole('alert')).toHaveTextContent('Network Error');
+    expect(screen.getByRole('button', { name: 'Retry' })).toBeInTheDocument();
+  });
+
+  it('marks a stopped answer as cancelled', async () => {
+    signIn();
+    streamAnswer.mockImplementation(
+      ({ signal, onEvent }) =>
+        new Promise((resolve, reject) => {
+          onEvent('start', { conversation_id: 'conv-1' });
+          onEvent('token', { text: 'Half an answer' });
+          signal.addEventListener('abort', () => {
+            const error = new Error('aborted');
+            error.name = 'AbortError';
+            reject(error);
+          });
+        })
+    );
+
+    await renderApp();
+
+    await sendQuestion('Stop me');
+    await screen.findByText('Half an answer');
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Stop generating' }));
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+
+    expect(
+      await screen.findByText('Generation stopped. The partial answer was saved.')
+    ).toBeInTheDocument();
+    await waitFor(() =>
+      expect(screen.queryByRole('button', { name: 'Stop generating' })).not.toBeInTheDocument()
+    );
+  });
+});

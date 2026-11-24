@@ -20,6 +20,9 @@ build/
 .pytest_cache/
 # Workspace-local pytest basetemp (see docs/current_progress.md).
 .pytest_tmp/
+.pytest_tmp*/
+# JUnit report written when the cache plugin is disabled.
+.pytest_report.xml
 # Agent working notes; the shared entry point is CODEBUDDY.md.
 .workbuddy/
 .ruff_cache/

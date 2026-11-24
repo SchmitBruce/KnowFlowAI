@@ -6,7 +6,7 @@ import json
 from datetime import timedelta
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session, selectinload
 
 from app.db.models import ChatMessage, Conversation, utc_now
@@ -62,6 +62,51 @@ class ConversationService:
         if conversation is None:
             raise ConversationNotFoundError(conversation_id)
         return conversation
+
+    def list_conversations(
+        self,
+        *,
+        owner_id: str,
+        limit: int,
+        offset: int,
+    ) -> tuple[list[tuple[Conversation, int]], int]:
+        """Return one page of owned conversations plus their message counts."""
+        total = self.session.scalar(
+            select(func.count())
+            .select_from(Conversation)
+            .where(Conversation.owner_id == owner_id)
+        )
+        statement = (
+            select(Conversation, func.count(ChatMessage.id))
+            .outerjoin(ChatMessage, ChatMessage.conversation_id == Conversation.id)
+            .options(selectinload(Conversation.document))
+            .where(Conversation.owner_id == owner_id)
+            .group_by(Conversation.id)
+            .order_by(Conversation.updated_at.desc(), Conversation.id.desc())
+            .limit(limit)
+            .offset(offset)
+        )
+        rows = self.session.execute(statement).all()
+        return [(row[0], int(row[1])) for row in rows], int(total or 0)
+
+    def rename_conversation(
+        self,
+        conversation_id: str,
+        *,
+        owner_id: str,
+        title: str,
+    ) -> Conversation:
+        conversation = self.get_conversation(conversation_id, owner_id=owner_id)
+        conversation.title = title
+        conversation.updated_at = utc_now()
+        self.session.commit()
+        self.session.refresh(conversation)
+        return conversation
+
+    def delete_conversation(self, conversation_id: str, *, owner_id: str) -> None:
+        conversation = self.get_conversation(conversation_id, owner_id=owner_id)
+        self.session.delete(conversation)
+        self.session.commit()
 
     def recent_history(
         self,

@@ -3,7 +3,7 @@ import time
 from collections.abc import AsyncIterator
 from dataclasses import dataclass
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
 from pydantic import ValidationError
 from sqlalchemy import select
 from sqlalchemy.engine import Connection, Engine
@@ -27,7 +27,10 @@ from app.models.schemas import (
     ChatMessageResponse,
     ChatRequest,
     ChatResponse,
+    ConversationListResponse,
+    ConversationRenameRequest,
     ConversationResponse,
+    ConversationSummary,
     SourceChunk,
 )
 from app.services.conversation_service import (
@@ -78,6 +81,19 @@ def _conversation_response(conversation: Conversation) -> ConversationResponse:
         document_id=conversation.document_id,
         title=conversation.title,
         messages=[_message_response(message) for message in conversation.messages],
+        created_at=conversation.created_at,
+        updated_at=conversation.updated_at,
+    )
+
+
+def _conversation_summary(conversation: Conversation, message_count: int) -> ConversationSummary:
+    document = conversation.document
+    return ConversationSummary(
+        id=conversation.id,
+        document_id=conversation.document_id,
+        document_name=document.original_filename if document is not None else None,
+        title=conversation.title,
+        message_count=message_count,
         created_at=conversation.created_at,
         updated_at=conversation.updated_at,
     )
@@ -388,7 +404,10 @@ async def chat(
     current_history = [*prep.history, {"role": "user", "content": payload.message}]
 
     try:
-        response, sources = rag_service.query(
+        # Retrieval and generation are blocking; keep them off the event loop
+        # like the streaming path does (KF-006).
+        response, sources = await run_in_threadpool(
+            rag_service.query,
             payload.message,
             history=current_history,
             document_id=prep.retrieval_document_id,
@@ -456,6 +475,28 @@ async def chat_stream(
     )
 
 
+@router.get("/", response_model=ConversationListResponse)
+def list_conversations(
+    limit: int = Query(50, ge=1, le=200),
+    offset: int = Query(0, ge=0),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> ConversationListResponse:
+    """Return the current user's conversations, most recently updated first."""
+    rows, total = ConversationService(db).list_conversations(
+        owner_id=current_user.id,
+        limit=limit,
+        offset=offset,
+    )
+    return ConversationListResponse(
+        conversations=[
+            _conversation_summary(conversation, message_count)
+            for conversation, message_count in rows
+        ],
+        total=total,
+    )
+
+
 @router.get(
     "/conversation/{conversation_id}",
     response_model=ConversationResponse,
@@ -488,3 +529,39 @@ def get_conversation(
         owner_id=current_user.id,
     )
     return _conversation_response(conversation)
+
+
+@router.patch("/{conversation_id}", response_model=ConversationResponse)
+def rename_conversation(
+    conversation_id: str,
+    payload: ConversationRenameRequest,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> ConversationResponse:
+    """Rename an owned conversation without touching its messages."""
+    try:
+        conversation = ConversationService(db).rename_conversation(
+            conversation_id,
+            owner_id=current_user.id,
+            title=payload.title,
+        )
+    except ConversationNotFoundError:
+        raise HTTPException(status_code=404, detail=CONVERSATION_NOT_FOUND_DETAIL) from None
+    return _conversation_response(conversation)
+
+
+@router.delete("/{conversation_id}", status_code=status.HTTP_204_NO_CONTENT)
+def delete_conversation(
+    conversation_id: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> Response:
+    """Delete an owned conversation and its messages."""
+    try:
+        ConversationService(db).delete_conversation(
+            conversation_id,
+            owner_id=current_user.id,
+        )
+    except ConversationNotFoundError:
+        raise HTTPException(status_code=404, detail=CONVERSATION_NOT_FOUND_DETAIL) from None
+    return Response(status_code=status.HTTP_204_NO_CONTENT)

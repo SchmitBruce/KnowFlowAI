@@ -28,7 +28,7 @@ describe('App authentication gate', () => {
     expect(markup).toContain('Sign in');
     expect(markup).toContain('auth-email');
     expect(markup).toContain('auth-password');
-    expect(markup).not.toContain('Upload Document');
+    expect(markup).not.toContain('Upload PDF or DOCX');
   });
 
   it('shows the workspace and the signed-in account when a session exists', () => {
@@ -41,7 +41,10 @@ describe('App authentication gate', () => {
     const markup = renderApp();
 
     expect(markup).toContain('ada@example.com');
-    expect(markup).toContain('Upload Document');
+    expect(markup).toContain('Upload PDF or DOCX');
+    expect(markup).toContain('New Chat');
+    expect(markup).toContain('Documents');
+    expect(markup).toContain('Conversations');
     expect(markup).toContain('Sign out');
     expect(markup).not.toContain('auth-email');
   });

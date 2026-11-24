@@ -82,6 +82,35 @@ class ChatMessageResponse(BaseModel):
     created_at: datetime
 
 
+class ConversationSummary(BaseModel):
+    """Sidebar-sized view of a conversation without its messages."""
+
+    id: str
+    document_id: str | None = None
+    document_name: str | None = None
+    title: str
+    message_count: int = 0
+    created_at: datetime
+    updated_at: datetime
+
+
+class ConversationListResponse(BaseModel):
+    conversations: list[ConversationSummary] = Field(default_factory=list)
+    total: int = 0
+
+
+class ConversationRenameRequest(BaseModel):
+    title: str = Field(min_length=1, max_length=60)
+
+    @field_validator("title")
+    @classmethod
+    def normalize_title(cls, value: str) -> str:
+        normalized = " ".join(value.split())
+        if not normalized:
+            raise ValueError("A title is required.")
+        return normalized
+
+
 class ConversationResponse(BaseModel):
     id: str
     document_id: str | None = None
