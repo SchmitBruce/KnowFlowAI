@@ -133,9 +133,9 @@ ADR 编号沿用 `ARCHITECTURE.md` 9 的预留顺序，新增决策往后追加�
 | P1-03 | 文档注册表与 list/delete/reindex | P0 | Done | 文档表 + 三态 status + `error_message` + 分页；删除级联清理 DB、Chroma 与磁盘（见 5.1） |
 | P1-04 | 会话与消息持久化 | P0 | Done | 会话与消息落库；重启后可恢复；首条消息自动生成标题（见 5.1） |
 | P1-05 | 上传与索引任务异步化 | P0 | Todo | 上传立即返回 job，后台解析入库；`/api/jobs/{id}` 可查进度（见 5.1） |
-| P1-06 | 认证、限流、MIME 与文件名安全 | P0 | In Progress | 认证、上传校验、限流与前端认证已落地；仅剩数据库迁移（KF-004）未完成，因此不标 Done |
+| P1-06 | 认证、限流、MIME 与文件名安全 | P0 | Done | 认证、上传校验、限流、前端认证与旧库迁移脚本（KF-004）全部落地；门禁 139 backend / 48 frontend |
 | P1-07 | Chroma 距离度量与模型版本治理 | P0 | Todo | cosine 显式配置，跨模型查询被阻止 |
-| P1-08 | 修复当前文档切换与会话历史串扰 | P1 | Todo | 新文档不会继承无关历史 |
+| P1-08 | 修复当前文档切换与会话历史串扰 | P1 | Done | 选择/上传新文档即开新会话，不再向后端发跨文档请求（应用层规避；后端仍以 409 兜底） |
 
 ### 5.1 Phase 1 关键任务的实现约定
 
@@ -233,19 +233,53 @@ ADR 编号沿用 `ARCHITECTURE.md` 9 的预留顺序，新增决策往后追加�
 - 并发：检索与 token 迭代都走 `run_in_threadpool` / `iterate_in_threadpool`；持久化使用独立会话（FastAPI 0.106 起 `yield` 依赖在响应体发送前清理）。
 - 断开：客户端断开时落库已产出的部分答案；零产出则删除本次新建的空会话。两条分支已用真实 uvicorn + 中途断开验证。
 - 部署：Nginx 为 `/api/chat/stream` 单独关闭 `proxy_buffering` 并放宽读超时。
-- 未做：心跳帧、断点续传、前端流式渲染（P3-02，仍被 KF-002 阻塞）、首 token 指标（P4-03）。
+- 未做：心跳帧、断点续传、首 token 指标（P4-03）。前端流式消费已在 P3-02 完成。
 - 未验证：首 token P95 小于 2 秒——本机无可用模型 Key，只有离线/桩数据；延迟口径待 P4-03 采集。
 
 ## 7. Phase 3 任务
 
 | ID | 任务 | 优先级 | 状态 | 验收标准 |
 |---|---|---|---|---|
-| P3-01 | React 组件化与请求状态管理 | P1 | Todo | 主组件职责清晰，可独立测试 |
-| P3-02 | Markdown、代码块与引用芯片 | P0 | Todo | 回答格式正确，引用可展开 |
-| P3-03 | 文档管理界面 | P1 | Todo | 列表、状态、删除、重建索引可用 |
-| P3-04 | 会话侧栏与恢复 | P1 | Todo | 列表、重命名、删除、恢复可用 |
-| P3-05 | 错误处理、重试、取消与可访问性 | P1 | Todo | 无 alert 裸错误，键盘可完成主流程 |
-| P3-06 | RTL 单测与 Playwright E2E | P0 | Todo | 上传到引用主链路自动验证 |
+| P3-01 | React 组件化与请求状态管理 | P1 | Done | `App.js` 只做编排；`Sidebar`/`MessageList`/`Composer`/`Markdown`/`chatStream`/`data` 各自独立，均可在测试中单独渲染 |
+| P3-02 | Markdown、代码块与引用芯片 | P0 | Done | `marked` 渲染 + DOMPurify 净化，代码块/表格/引用芯片可用，原始 HTML 与远程图片被剥离 |
+| P3-03 | 文档管理界面 | P1 | Done | 列表、状态点、失败原因、删除、重建索引、上传后自动选中并开新会话 |
+| P3-04 | 会话侧栏与恢复 | P1 | Done | 列表（消息数/文档名）、重命名、删除、点击恢复消息与引用；后端 `GET/PATCH/DELETE /api/chat/{id}` |
+| P3-05 | 错误处理、重试、取消与可访问性 | P1 | Done | 无 `alert` 裸错误（删除用确认框）；停止生成、失败重试、aria-label/role=alert、键盘重命名 |
+| P3-06 | RTL 单测与 Playwright E2E | P0 | Done | RTL 覆盖认证/侧栏/消息/流式（7 suites / 48 tests）；Playwright 3 例浏览器冒烟通过（注册→上传→流式→引用、流失败重试、令牌过期回登录），见 §7.1 |
+
+### 7.1 P3-06 浏览器冒烟的边界（2026-11-24）
+
+```text
+frontend/playwright.config.js           baseURL 127.0.0.1:3100，webServer 起 CRA dev server
+frontend/tests/e2e/chat-pipeline.spec.js 3 例，`page.route('**/api/**')` 打桩全部后端调用
+```
+
+跑法：
+
+```powershell
+cd frontend
+npx playwright install chromium      # 默认：下载 Playwright 自带 Chromium
+npm run test:e2e
+$env:E2E_CHANNEL="chrome"; npm run test:e2e   # 已装 Chrome/Edge 时免下载
+```
+
+实测（`E2E_CHANNEL=chrome`，本机已装 Chrome）：
+
+```text
+ok 1 register, upload, stream a Markdown answer and show citations (1.1s)
+ok 2 a failed stream surfaces an alert with a retry affordance (456ms)
+ok 3 an expired token during streaming returns the user to the sign-in screen (440ms)
+3 passed (12.0s)
+```
+
+范围说明：
+
+- 覆盖的是**浏览器侧**能力：真实 `fetch` + `ReadableStream` 分帧、真实 DOMPurify 净化、真实焦点与布局、真实 `localStorage` 会话。这些 jsdom 都只能模拟。
+- 不覆盖**后端**：所有 `/api/**` 由 `page.route` 返回固定响应，因此不是全栈 E2E，也不能替代对真实 uvicorn + Chroma 的验证（那条仍挂在 KF-015）。
+- 取消生成（Stop generating）没有 E2E：`route.fulfill` 一次性返回完整 body，无法在中途观察取消状态，该行为由 `App.streaming.test.js` 与 `chatStream.test.js` 覆盖。
+- 需要已安装 `@playwright/test` 与浏览器；`scripts/check.ps1 -RunE2E` 才会把它纳入门禁，默认不跑，避免无浏览器的环境整条门禁失败。
+- trace 默认关闭（`E2E_TRACE=1` 打开 `retain-on-failure`）：开启时 Playwright 会持续写 screencast/network 分片，只在下次运行前清理，反复跑会让 `test-results/` 快速增长。
+
 
 ## 8. Phase 4 任务
 

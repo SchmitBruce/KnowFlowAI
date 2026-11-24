@@ -1,15 +1,16 @@
 # KnowFlow AI 项目总览
 
-> 文档状态: 执行中 | 最后更新: 2026-11-23 | 当前阶段: Phase 0 收尾 + Phase 1 切片 S4（In Progress）
+> 文档状态: 执行中 | 最后更新: 2026-11-24 | 当前阶段: Phase 1 收尾（S4 已收口）+ Phase 2/3 前端切片完成
 
 ## 0. 当前结论
 
 - 原始开源项目已经迁入 `backend/`、`frontend/`、`docs/` 和根目录部署文件。
-- S1 页级解析、S2 文档注册表和 S3 会话持久化已经进入提交 `b9aa0cb`。
-- S4 的 JWT、用户所有权、上传校验和限流只存在于当前工作区，尚未提交、尚未通过质量门禁，不能标记 `P1-06 Done`。
-- 2026-11-23 实测：Ruff 2 个导入顺序错误，pytest 72 passed / 2 failed；mypy、前端 ESLint、5 个 Jest 用例和前端构建通过。
-- 当前最高安全风险是 `KF-001`：Chroma chunk 没有 `owner_id`，不带 `document_id` 的聊天可能检索其他用户文档。
-- Docker/Nginx 和有 Key 模型问答仍受环境阻塞；浏览器端尚未接入认证，上传和聊天会收到 401。
+- S1 页级解析、S2 文档注册表、S3 会话持久化已提交（`b9aa0cb` 之前）；S4 与 P2-04/P2-06 已提交到 `2e279b2`/`fd67409`。
+- S4 已收口：JWT、用户所有权、上传四道校验、进程内限流与旧库迁移（KF-004）齐备，`P1-06` 可标记 Done。
+- 2026-11-24 实测：Ruff 干净、mypy 33 个文件无问题、pytest 139 passed、ESLint 0 告警、Jest 7 suites / 48 tests、生产构建通过。
+- `KF-001`（向量跨用户泄漏）已修复：chunk 写入 `owner_id`，所有检索路径强制过滤。
+- 前端主流程可用：注册 → 上传 → 流式问答 → 结构化引用 → 会话管理；Playwright 浏览器冒烟打桩后端，全栈 E2E 仍未跑。
+- Docker/Nginx 与有 Key 模型问答仍受环境阻塞。
 
 完整的当前状态、证据和交接顺序见 [docs/project_overview.md](docs/project_overview.md) 与 [docs/current_progress.md](docs/current_progress.md)。
 
@@ -61,10 +62,12 @@ KnowFlow AI 通过文档解析、块级向量化、相关片段检索和大模�
 
 截至 2026-11-23：
 
-- 当前分支为 `codex/p0-verification`，已提交 HEAD 为 `b9aa0cb`；工作区包含未提交的 S4 实现、测试和文档改动。
+截至 2026-11-24：
+
+- 当前分支为 `codex/p0-verification`，已提交 HEAD 为 `c494861`；工作区包含未提交的 P3-02..P3-06 与 KF-004/KF-006/KF-010/KF-020 改动。
 - 文档解析注册表、页级分块、SQLAlchemy 文档注册表和会话/消息持久化已提交，文档主数据默认写入 `backend/data/knowflow.db`。
-- 当前工作区已有 JWT、用户所有权、上传四道校验和单进程限流代码，但配置示例、数据库迁移、前端认证和门禁尚未收口。
-- 浏览器端没有登录、注册或 Bearer Token 注入；后端受保护接口会返回 401。
+- 认证、所有权、上传校验、限流、旧库迁移与前端主流程均在工作区可运行，质量门禁全绿；剩余最大项是 S5 异步索引。
+- 浏览器端已接入登录/注册、Bearer 注入、流式渲染与会话管理；假想的令牌失效会清空会话并回到登录。
 - Docker 未安装，容器启动与 Nginx `/api` 代理仍未运行验证；无可用 Gemini/OpenAI Key，有 Key 问答仍未验证。
 - 跨 Agent 交接入口见 [CODEBUDDY.md](CODEBUDDY.md)、[docs/project_overview.md](docs/project_overview.md) 和 [docs/current_progress.md](docs/current_progress.md)。
 

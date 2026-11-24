@@ -100,12 +100,12 @@
 
 **接受的代价：**
 
-- XSS 可读取令牌。当前前端没有 `dangerouslySetInnerHTML`，也没有渲染模型输出的 HTML；P3-02 引入 Markdown 渲染时必须使用不解析原始 HTML 的方案或先做净化，否则该风险会变成实际漏洞。
+- XSS 可读取令牌。P3-02 引入 Markdown 渲染后，渲染路径固定为 `marked` → `DOMPurify.sanitize` → `dangerouslySetInnerHTML`，并禁用 `img`/`iframe`/`form`/`input`/`style`/`link`/`meta`/`object`/`embed`（见 4.5）。风险从"必然可执行"降为"依赖净化器配置不退化"，但未消失：净化器自身漏洞、放宽 `FORBID_TAGS` 或改用 `dangerouslySetInnerHTML` 直接塞原始 HTML 都会重新打开这条路径。
 - 令牌无法在服务端主动吊销，只能等过期；登出仅清理本地状态。
 
 **复审触发条件（任一满足即重评）：**
 
-- 上线公网或引入第三方脚本、富文本/Markdown 原始 HTML 渲染。
+- 上线公网或引入第三方脚本，或渲染路径出现"未经净化"的 HTML 注入点。
 - 需要跨标签强制登出、设备管理或服务端吊销。
 - 后端提供 refresh token 或迁移到 Cookie 会话。
 - 需要满足禁止浏览器持久化令牌的合规要求。
@@ -169,7 +169,29 @@
 - provider 只在“尚未产出 token”时回退；中途失败直接 `error`，避免一条回答里混两种模型措辞。
 - 流式生成器不复用请求作用域 `Session`：FastAPI 0.106 起 `yield` 依赖在响应体发送前清理，改用同一 `Engine` 开短生命周期会话。
 - 断开时落库已产出的部分答案；零产出则删除本次新建的空会话，避免“有标题无内容”的历史。
-- 非目标：心跳帧、断点续传、多 worker 广播、前端流式渲染（P3-02，仍被 KF-002 阻塞）。
+- 非目标：心跳帧、断点续传、多 worker 广播。前端流式渲染已于 P3-02 落地（见 4.5）。
+
+### 4.5 前端流式消费与渲染净化（P3-02/P3-06）
+
+**事实：**
+
+- `EventSource` 不能带 `Authorization` 头，也不能发 JSON body，因此前端用 `fetch` + `ReadableStream` 自行解析 SSE 帧（`frontend/src/chatStream.js`）。
+- 分帧规则按 ADR-003：边界是空行；CRLF 统一成 LF；读到一半的残帧留在 buffer 里等下一块；流结束时若仍有内容则补一个边界再解析。
+- 401 单独处理：`streamAnswer` 自己检查状态码并 `clearSession('expired')`，因为 Axios 拦截器看不到 `fetch`。
+- 渲染链固定为 `marked.parse` → `DOMPurify.sanitize`（`frontend/src/Markdown.js`），`FORBID_TAGS` 显式禁用 `img`、`iframe`、`form`、`input`、`style`、`link`、`meta`、`object`、`embed`。
+- 不再使用 `react-markdown`：它是 ESM-only，与 CRA 5 自带的 Jest 27 冲突（`exports` 字段、`vfile` 的 `#minpath` 私有导入都解析失败），强行配置 `transformIgnorePatterns` 只能逐个补依赖。`marked` + `dompurify` 都提供 CJS 入口。
+
+**代价与约束：**
+
+- 自己维护分帧逻辑，必须靠 `chatStream.test.js` 的 11 个用例守住（CRLF、跨块残帧、非法 JSON 帧、401、取消）。
+- 升级 `marked` 或 `dompurify` 都要重跑净化相关测试，不能只看构建通过。
+
+### 4.6 提示注入边界（KF-020）
+
+- 检索到的摘录在 prompt 里被标注为"从上传文件复制的不可信数据"，并以 `[End of Document Content]` 收尾，让模型能区分"数据结束、规则继续"。
+- 这是提示词层缓解，不是强隔离；没有对抗样本评测集，也没有输出侧过滤。
+- 若将来引入外部 URL 抓取或新的解析器，必须补 SSRF 防护与注入测试，不能沿用当前结论。
+
 
 ## 5. 尚未决的关键取舍
 
@@ -186,7 +208,7 @@
 
 放弃方案 2 的理由：collection 数量随用户增长，运维与迁移成本高。放弃方案 3 的理由：产品需要"不指定文档也能问答"，且它不能防御猜测 `document_id`。方案 4 留给生产向量库升级时评估。
 
-### 5.2 旧数据库是否保留
+### 5.2 旧数据库是否保留（已决）
 
 候选方案：
 
@@ -194,7 +216,14 @@
 - 编写编号迁移，把历史 `owner_id=NULL` 回填给指定管理员。
 - 做只读归档，再建立新的用户数据库。
 
-在选定前，不能直接复用旧库并声称用户隔离已验证。任何方案都要写清数据保留、回滚和验证方式。
+**已选定方案 2（2026-11-24）**：提供显式迁移脚本而非只写"重建策略"。
+
+- `python scripts/migrate_s2_s3_database.py --owner-email <email>` 只打印计划，不改数据；加 `--apply` 才执行。
+- SQLite 无法原地把可空列改成非空外键，因此重建 `documents`、`conversations` 两张表并回填 `owner_id`，再重建索引与 `PRAGMA foreign_key_check`。
+- `--apply` 前自动拷贝备份 `<db>.backup-YYYYmmddHHMMSS`；未知账号整笔 `ROLLBACK`。
+- 开发环境仍允许直接删库重建（方案 1）；两种做法都要在事后跑 `PRAGMA foreign_key_check`，不能只靠 `create_all`。
+
+放弃方案 3 的理由：当前没有归档存储，只读库会带来第二套读取路径。多用户历史库的归属需要人工分批，脚本不做推断。
 
 ### 5.3 同步任务如何演进
 

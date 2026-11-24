@@ -193,6 +193,17 @@ The backend uses `pydantic-settings`. Local development reads `backend/.env`; Do
 
 Do not commit `.env`, provider keys, uploads, Chroma data, or local model caches.
 
+## Migrating an S2/S3 database
+
+Databases created before S4 have no `owner_id`, and the API rejects them because every query is owner-scoped. SQLite cannot add a non-null foreign key in place, so the tables are rebuilt:
+
+```powershell
+.\.venv\Scripts\python.exe scripts\migrate_s2_s3_database.py --owner-email you@example.com          # report only
+.\.venv\Scripts\python.exe scripts\migrate_s2_s3_database.py --owner-email you@example.com --apply  # backup + rebuild
+```
+
+The account must exist first: start the API once so `users` is created, register, stop the API, then migrate. `--apply` copies the database next to the original before touching it, assigns every existing row to that account, and prints the row counts plus any `PRAGMA foreign_key_check` violation. Re-running is a no-op.
+
 ## API
 
 | Method | Endpoint | Current behavior |
@@ -208,12 +219,17 @@ Do not commit `.env`, provider keys, uploads, Chroma data, or local model caches
 | `GET` | `/api/documents/list` | Deprecated compatibility alias; requires Bearer auth |
 | `POST` | `/api/chat/` | Requires Bearer auth; retrieve context and generate an answer |
 | `POST` | `/api/chat/stream` | Requires Bearer auth; same answer as SSE (`start`, `sources`, `token`, `error`, `close`) |
+| `GET` | `/api/chat/` | Requires Bearer auth; lists the current user's conversations (`limit`, `offset`) with message counts |
 | `GET` | `/api/chat/{id}` | Requires Bearer auth; return an owned persisted conversation |
+| `PATCH` | `/api/chat/{id}` | Requires Bearer auth; rename an owned conversation (1-60 characters, whitespace collapsed) |
+| `DELETE` | `/api/chat/{id}` | Requires Bearer auth; delete an owned conversation and its messages |
 | `GET` | `/api/chat/conversation/{id}` | Deprecated compatibility alias; requires Bearer auth |
 
-Streaming uses the protocol in [ADR-003](docs/adr/ADR-003-streaming-answer-protocol.md). `EventSource` cannot send an `Authorization` header or a JSON body, so browser code must use `fetch` with a streaming body reader; the SPA does not consume the endpoint yet (P3-02). Behind Nginx, `/api/chat/stream` needs `proxy_buffering off`, which `frontend/nginx.conf` already configures.
+Streaming uses the protocol in [ADR-003](docs/adr/ADR-003-streaming-answer-protocol.md). `EventSource` cannot send an `Authorization` header or a JSON body, so `frontend/src/chatStream.js` posts with `fetch` and parses the frames from a `ReadableStream`; the SPA renders tokens as they arrive and can abort generation. Behind Nginx, `/api/chat/stream` needs `proxy_buffering off`, which `frontend/nginx.conf` already configures.
 
 The React SPA signs in through the two `/api/auth` endpoints, stores the bearer token in `localStorage` under `knowflow.access_token`, and attaches it to every API call through `frontend/src/auth.js`. A `401` on an authenticated request clears the session and returns to the sign-in screen. The storage trade-off and its review triggers are recorded in [docs/important_decisions.md](docs/important_decisions.md) (AUTH-002).
+
+Assistant answers are rendered with `marked` and sanitised by DOMPurify before insertion, because document text reaches the DOM (`frontend/src/Markdown.js`). Remote images, scripts, event handlers and inline styles are removed.
 
 Supported upload suffixes are `.pdf` and `.docx`. Legacy `.doc` files return `415` and must be converted before upload.
 
@@ -233,7 +249,17 @@ bash scripts/check.sh
 
 The gate runs Ruff, mypy, pytest, ESLint, React tests, and a production frontend build. Individual commands are available through `backend/requirements-dev.txt` and `frontend/package.json`.
 
-The gate is currently red on the existing working tree. On 2026-11-23, Ruff reported 2 import-order errors and pytest reported 72 passed / 2 failed; mypy, frontend ESLint, 5 Jest tests, and the production build passed. Do not describe this snapshot as green.
+Last recorded run (2026-11-24): Ruff clean, mypy 33 source files clean, pytest 139 passed, ESLint 0 warnings, Jest 7 suites / 48 tests, production build compiled, Playwright 3 browser smoke tests passed.
+
+Browser smoke test (optional, needs a browser):
+
+```powershell
+cd frontend
+npx playwright install chromium                  # or reuse a local browser:
+$env:E2E_CHANNEL="chrome"; npm run test:e2e      # chrome | msedge
+```
+
+It drives the real bundle in a browser with `/api/**` stubbed by `page.route`, so it needs no backend or API key. Add `-RunE2E` to `scripts/check.ps1` to include it in the gate. See `frontend/tests/e2e/chat-pipeline.spec.js`.
 
 ## Sample Documents
 
@@ -251,14 +277,15 @@ curl.exe -X POST http://127.0.0.1:8000/api/documents/upload -F "file=@backend/sa
 
 ## Known Limitations
 
-- Upload and indexing run synchronously and can block a request for large files.
-- Authentication and ownership are partially implemented in the uncommitted working tree, but configuration, frontend integration, migration, and the quality gate are unfinished.
-- Chroma chunks do not include `owner_id`; chats without `document_id` can search the global collection and leak another user's text. See KF-001.
-- The vector-store distance metric and embedding model version are not yet governed.
+- Upload and indexing still run inside the request, so a large file can hold a worker thread for a while. Chat (both the batch and the streaming endpoint) already runs off the event loop.
+- The rate limiter is in-process: multiple workers or a real reverse proxy make the counters per-worker and per-proxy-IP. See KF-010.
+- The vector-store distance metric and embedding model version are not yet governed (KF-007); chunks now carry `owner_id`, and every retrieval path filters by it.
 - Docker Compose and the Nginx `/api` proxy remain unverified because Docker is not installed in the current environment.
 - Without `sentence-transformers` installed, embeddings fall back to zero-filled vectors, so retrieval exercises the pipeline but returns chunks in insertion order rather than by semantic rank.
 - `google.generativeai` is end-of-life and logs a FutureWarning at import; migrating to `google.genai` is tracked in `TODO.md`.
 - No Python dependency lock file yet; `requirements.txt` and `requirements-dev.txt` carry bounded version ranges only.
+- Playwright covers the UI against a stubbed API; the full click-through against a live backend and a real model is still unverified (KF-013/KF-015).
+- Prompt-injection resistance is a prompt-level mitigation plus sanitised rendering, not a hard boundary (KF-020).
 
 ## Documentation
 

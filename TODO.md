@@ -1,23 +1,29 @@
 # TODO
 
-> 最后更新: 2026-11-24 | 当前阶段: Phase 1 收尾（S4/KF-004） + Phase 2 P2-04/P2-06 已完成 | 完整计划见 [DEVELOPMENT_PLAN.md](DEVELOPMENT_PLAN.md)
+> 最后更新: 2026-11-24 | 当前阶段: Phase 1 收尾（S4 已收口） + P2-04/P2-06/P3-02..P3-06 已完成 | 完整计划见 [DEVELOPMENT_PLAN.md](DEVELOPMENT_PLAN.md)
 
 本文档只维护“现在可以执行的任务”。已完成事项和验证结果见 `CHANGELOG.md`，验收标准与切片顺序见开发计划 19 节。
 
 ## 现在就开始
 
-S1/S2/S3 已完成；2026-11-23 收口 KF-001、KF-003、KF-005；2026-11-24 完成 P2-04 结构化引用、P2-06 SSE 流式回答与 KF-002 前端认证。下一项最高优先级是 KF-004（旧库迁移策略），之后才能宣布 S4 完成。
+S1/S2/S3 已完成；2026-11-23 收口 KF-001、KF-003、KF-005；2026-11-24 完成 P2-04 结构化引用、P2-06 SSE 流式回答、KF-002 前端认证、KF-004 旧库迁移与 P3-02..P3-06 前端切片。下一项最高优先级是 P1-05/S5（异步索引），因为 KF-006 的上传部分仍未改造。
 
 - [x] S4 / P1-06 / KF-002：前端已实现注册、登录、Bearer 注入、401 清理与错误提示；19 个前端用例 + 真实 uvicorn 冒烟通过。
-- [ ] S4 / P1-06 / KF-004：选择旧数据库迁移或明确开发库重建策略，并写入决策文档。
-- [ ] P3-02：前端用 `fetch` + `ReadableStream` 消费 `POST /api/chat/stream`，并补 Markdown 渲染（渲染前必须净化或禁用原始 HTML，见 AUTH-002）。
+- [x] S4 / P1-06 / KF-004：新增 SQLite 表重建迁移 `backend/app/db/legacy_migration.py` 与 CLI `scripts/migrate_s2_s3_database.py`，回填 `owner_id`、重建外键与索引、`--apply` 前自动备份；8 个迁移用例通过。
+- [x] P3-02：`chatStream.js` 用 `fetch` + `ReadableStream` 消费 `POST /api/chat/stream`，含 CRLF 归一、残帧保留、401 清理会话。
+- [x] P3-03：文档侧栏支持上传、删除（二次确认）、重建索引，状态点区分 ready/processing/failed。
+- [x] P3-04：会话侧栏支持列表、打开、重命名、删除，后端补 `GET/PATCH/DELETE /api/chat/*`。
+- [x] P3-05：流式回答可取消、可重试，错误分级提示，`aria-live`/`role="alert"`/可访问名称齐备。
+- [x] P3-06：React Testing Library 单测 7 套 48 例 + Playwright 浏览器冒烟（打桩 `/api/**`）。
 - [ ] P4-05：`PROJECT_REVIEW.md` 式分级自评与 `INSTRUCTION.md` 式零基础上手文档。
 - [x] S4 / KF-001：chunk 写 `owner_id`，检索与 fallback 强制按 owner 过滤，双用户回归测试与迁移脚本已完成。
 - [x] S4 / KF-003：Ruff 导入排序与两处旧工厂签名已修复，门禁恢复全绿。
 - [x] S4 / KF-005：`JWT_SECRET_KEY` 与限流配置进入示例；生产缺密钥启动即失败。
 - [x] P2-04：`sources` 升级为 `SourceChunk`，`[n]` 与数组对齐，前端引用芯片可展开。
-- [x] P2-06：ADR-003 已接受；`POST /api/chat/stream` 事件序列有单测，断开时部分答案落库。前端 SSE 消费归 P3-02。
-- [ ] S5 / P1-05：先写 ADR-005，再把解析与索引移出请求线程，提供 `/api/jobs/{id}` 进度查询。
+- [x] P2-06：ADR-003 已接受；`POST /api/chat/stream` 事件序列有单测，断开时部分答案落库。
+- [x] KF-020：prompt 明确标注摘录为不可信数据并有结束标记；渲染走 DOMPurify 净化；2 个 prompt 测试 + 净化测试。
+- [x] KF-010（部分）：限流边界 5 例 + 端点级 429 测试，固定当前单进程语义。
+- [ ] S5 / P1-05：先写 ADR-005，再把解析与索引移出请求线程，提供 `/api/jobs/{id}` 进度查询（KF-006 剩余部分）。
 - [ ] S6 / P1-07：按 ADR-001 落地 cosine 显式配置、`embedding_model` 与 `embedding_dim` 记录、跨模型查询拒绝。
 - [ ] S7 / P2-01：建立 golden set，把 recall@5 与 MRR 基线写入 `docs/evaluation/`。
 
@@ -44,7 +50,9 @@ S1/S2/S3 已完成；2026-11-23 收口 KF-001、KF-003、KF-005；2026-11-24 完
 - [ ] `GET /api/chat/conversation/{id}` 已标记 deprecated，需在兼容期结束后删除并确认前端与文档不再引用。
 - [ ] `services/document_processor.py` 与 `services/rag_service.py` 职责过重，按 `ARCHITECTURE.md` 3.2 的模块边界拆分。
 - [ ] 流式端点没有心跳帧，长静默回答依赖 Nginx `proxy_read_timeout`；需要时再补 keepalive。
-- [ ] `POST /api/chat/`（批量）仍在事件循环内同步调用 RAG，流式端点已改造，批量端点待一并移入线程池。
+- [ ] Playwright 用例打桩 `/api/**`，还没有对真实 uvicorn + Chroma 的全栈 E2E；等 KF-015 的 Key 问题解除后补一条。
+- [ ] `activeConversationId` 没有写进 URL 或存储，刷新后需要重新点选会话（KF-018 剩余部分）。
+- [ ] 会话侧栏一次最多取 200 条，超出后没有"加载更多"分页入口。
 
 ## 环境注意事项
 

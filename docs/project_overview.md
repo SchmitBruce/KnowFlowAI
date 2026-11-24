@@ -1,9 +1,9 @@
 # KnowFlow AI 项目总览
 
-> 知识库快照: 2026-11-23（Asia/Shanghai）
+> 知识库快照: 2026-11-24（Asia/Shanghai）
 > 适用对象: Hermes、WorkBuddy、Codex 及其他接手本仓库的 AI Agent
 > 当前分支: `codex/p0-verification`
-> 当前代码基线: `b9aa0cb` 加 S4 未提交工作区改动
+> 当前代码基线: `c494861` 加 P3-02..P3-06 与 KF 收尾的未提交工作区改动
 > 权威顺序: 用户最新要求 > 实际代码与测试 > `docs/current_progress.md` > 根目录治理文档 > `docs/baseline/`
 
 ## 1. 项目是什么
@@ -23,17 +23,17 @@ KnowFlow AI 是一个面向个人和小团队的文档 RAG 问答应用。用户
 | 能力 | 当前状态 | 说明 |
 |---|---|---|
 | 后端基础 API | 可用 | 健康检查、认证、文档、聊天路由均存在 |
-| 认证与用户隔离 | 当前工作区部分实现，未验收 | JWT 注册/登录、文档与会话 `owner_id` 校验已写，但测试和前端未收口 |
-| 浏览器端完整主流程 | 不可用 | 前端没有注册、登录或 Bearer Token 注入，受保护接口会返回 401 |
-| PDF/DOCX 上传与索引 | 后端可用，同步执行 | PDF 有页级信息；DOCX 无页码且表格文本未提取 |
+| 认证与用户隔离 | 可用，已验收 | JWT 注册/登录、文档与会话 `owner_id` 校验、向量 `owner_id` 过滤、旧库迁移齐备 |
+| 浏览器端完整主流程 | 可用 | 注册 → 上传 → 流式问答 → 引用 → 会话管理；Playwright 冒烟打桩后端 |
+| PDF/DOCX 上传与索引 | 后端可用，同步执行 | PDF 有页级信息；DOCX 无页码且表格文本未提取（KF-009） |
 | 文档生命周期 | 已提交并通过历史测试 | list/get/delete/reindex 已进入 S2 提交，S4 又加入 `owner_id` 过滤 |
 | 会话与消息持久化 | 已提交并通过历史测试 | 服务重启后可恢复，S4 又加入用户所有权 |
 | 离线检索 | 可用但有质量限制 | 本地 embedding 模型未安装时使用零向量，结果近似入库顺序 |
 | 外部模型问答 | 未验证 | 当前环境没有可用 Gemini/OpenAI Key |
 | Docker Compose / Nginx | 未验证 | 配置存在，但本机未安装 Docker |
-| 自动化质量门禁 | 当前为红 | Ruff 2 错，pytest 72 通过、2 失败；前端 lint、5 个 Jest 用例和构建通过 |
+| 自动化质量门禁 | 已恢复为绿 | Ruff 干净、mypy 33 文件无问题、pytest 139 passed、ESLint 0 告警、Jest 7 suites/48 tests、构建通过 |
 
-重要结论：当前仓库不能按“多用户可安全演示”验收。最严重的问题是未指定 `document_id` 的聊天会检索全局 Chroma 集合，而 chunk 没有 `owner_id` metadata；即使指定了 `document_id`，初始召回为空后的 generic query fallback 也会丢掉该过滤条件，仍存在跨用户文档泄漏风险。详见 `docs/known_issues.md` 的 `KF-001`。
+重要结论：多用户隔离已可验收。chunk 写入 `owner_id`，所有检索路径（含有/无 `document_id` 与空召回后的 fallback）都强制过滤；旧库需要先跑 `scripts/migrate_s2_s3_database.py` 把 `owner_id` 回填成非空外键。仍未验证的是全栈 E2E（真实 uvicorn + Chroma + 真实模型），见 `docs/known_issues.md` 的 `KF-013`/`KF-015`。
 
 ## 3. 目标用户与场景
 

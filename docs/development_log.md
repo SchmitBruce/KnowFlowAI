@@ -539,3 +539,85 @@ build : Compiled successfully
 - 前端消费 `POST /api/chat/stream`（P3-02）；现在可以开始，但 Markdown 渲染必须先禁用原始 HTML 或做净化，否则 AUTH-002 记录的 XSS 代价会变成实际漏洞。
 - 401 后重新登录不恢复上次会话；会话恢复属于 P3-04。
 - 换文档沿用旧会话（KF-011 问题二）仍 Open。
+
+## 13. 2026-11-24 P3-02..P3-06 与 KF 收尾
+
+本轮把前端从"能登录、能上传、能聊天"推进到可用产品形态，同时补掉几处后端遗留问题。所有改动基于上一轮已提交的 `c494861`，仍在工作区，未提交。
+
+### 13.1 任务范围与取舍
+
+| 任务 | 做了什么 | 没做什么 |
+|---|---|---|
+| P3-02 | `chatStream.js` 自解析 SSE；`Markdown.js` 渲染 + 净化 | 代码高亮、复制按钮 |
+| P3-03 | 文档列表、状态点、删除、重建索引 | 批量操作 |
+| P3-04 | 会话列表、打开、重命名、删除（含后端三端点） | 会话分页"加载更多"、分享链接 |
+| P3-05 | 停止生成、重试、错误分级、可访问名称 | 全局 toast 体系（仍用顶部 banner + 消息内提示） |
+| P3-06 | RTL 单测 48 例 + Playwright 浏览器冒烟 | 全栈 E2E（真实 uvicorn + Chroma） |
+| KF-004 | SQLite 表重建迁移 + CLI | Postgres/Alembic 迁移 |
+| KF-006 | 批量聊天移入线程池 | 上传异步化（属 S5） |
+| KF-010 | 限流边界单测 | 多 worker / 可信代理 |
+| KF-020 | prompt 不可信数据声明 + 渲染净化 | 对抗样本评测集、输出侧过滤 |
+
+### 13.2 关键实现选择
+
+**前端自己分帧，而不是 `EventSource`。** `EventSource` 既不能带 `Authorization` 头，也不能发 JSON body，而后端两个端点都需要 Bearer 与结构化请求体。代价是分帧逻辑要自己维护：CRLF 归一、跨块残帧留在 buffer、流结束时补边界再解析一次。三条规则都在 `chatStream.test.js` 里有对应用例，改这段代码必须先跑它们。
+
+**放弃 `react-markdown`，改用 `marked` + `dompurify`。** 前者是 ESM-only，与 CRA 5 内置的 Jest 27 直接冲突：先是 `exports` 字段不被识别，补 `transformIgnorePatterns` 后又卡在 `unist-util-visit-parents` 的 `do-not-use-color` 条件导出，再卡在 `vfile` 的 `#minpath` 私有导入。逐层打补丁会把 `package.json` 变成依赖地狱，而这两个包都是 CJS 入口，一行 `require` 就能工作。
+
+**`.doc` 拦截与换文档开新会话合并成一条规则。** 前端 `accept` 与后端 415 规则必须一致，否则用户会先通过前端校验再被后端拒绝；换文档时后端禁止会话改绑（409），所以前端把"选文档"定义为"开新会话"，与用户的直觉一致。
+
+**迁移用表重建而不是加列。** SQLite 无法把可空列原地改成非空外键，只能建新表、回填、换名。为了让失败可回滚，连接用 `isolation_level=None` 让 DDL 进入显式 `BEGIN/COMMIT`；`--apply` 前先 `shutil.copy2` 备份；未知账号直接 `ROLLBACK`，连 `users` 表一起回滚。
+
+**批量聊天补线程池，而不是只修流式。** 上一轮只把流式路径移出事件循环，批量端点仍是 `async def` 里同步调 RAG。两条路径行为不一致会让"为什么流式不卡、批量卡"变成长期疑问，因此一并改成 `await run_in_threadpool(...)`，并用 `asyncio.get_running_loop()` 探针写回归测试：在同步检索函数里调用它会抛 `RuntimeError`，测试用这个异常证明"不在事件循环线程里"。
+
+### 13.3 验证
+
+后端：
+
+```text
+ruff  : All checks passed
+mypy  : 33 source files, no issues
+pytest: 139 passed（JUnit errors=0 failures=0 skipped=0）
+```
+
+前端：
+
+```text
+eslint: 0 warnings
+jest  : 7 suites / 48 tests passed
+build : Compiled successfully
+```
+
+浏览器冒烟（`E2E_CHANNEL=chrome npm run test:e2e`，本机已装 Chrome，避免下载 Chromium）：
+
+```text
+ok 1 register, upload, stream a Markdown answer and show citations (1.1s)
+ok 2 a failed stream surfaces an alert with a retry affordance (456ms)
+ok 3 an expired token during streaming returns the user to the sign-in screen (440ms)
+3 passed (12.0s)
+```
+
+这三例覆盖的是 jsdom 假不了的部分：真实 `fetch` + `ReadableStream` 分帧、真实 DOMPurify 净化、真实 `localStorage` 会话。后端全部由 `page.route('**/api/**')` 打桩，所以不是全栈 E2E。
+
+新增测试：`test_conversation_router.py`(10)、`test_legacy_migration.py`(8)、`test_rate_limit.py`(5)、`chatStream.test.js`(11)、`Sidebar.test.js`(10)、`MessageList.test.js`(5)、`App.streaming.test.js`(3)，另外在 `test_chat_router.py`、`test_rag_service.py`、`test_auth_router.py` 各补 1–2 例。
+
+### 13.4 踩过的坑
+
+- **`axios@1.13` 的 ESM 入口**：`main` 指向 `index.js`（ESM），Jest 27 报 `Cannot use import statement outside a module`。用 `moduleNameMapper` 指到 `axios/dist/node/axios.cjs`，只影响测试，浏览器构建不变。
+- **`App.test.js` 的两份 React**：顶层 `import React` 与 `jest.resetModules()` 后 `require('./App')` 拿到两个 React 实例，报 `Cannot read properties of null (reading 'useState')`。改为在 `renderApp()` 内同时 require `react-dom/server` 与 `./App`。
+- **`scrollIntoView` 在 jsdom 里不存在**：`endRef.current.scrollIntoView is not a function`。加 `typeof node.scrollIntoView === 'function'` 判断。
+- **`act(...)` 警告刷屏**：`send()` 是 fire-and-forget，流式回调的状态更新落在 `act` 之外。试过 `settle()`、`fireEvent` + `act`、`act(render)` 都压不到 0，最终在 `setupTests.js` 统一过滤这一条警告并注释说明；其余 `console.error` 仍然会让测试失败。
+- **迁移测试的两个假失败**：一是 `_plan()` 在"已合规"时返回了 `keep ...` 而不是空，二是测试用的 legacy schema 漏了 `summary` 列。两处都改测试与实现使其自洽，而不是放宽断言。
+- **`pytest` 汇总行丢失**：`E:/KnowFlowAi/.pytest_cache` 写入被拒（WinError 5）会吞掉最后一行统计，必须 `-p no:cacheprovider` 或 `--junitxml`。
+- **Playwright 安装被上一次中断留下残缺包**：`node_modules/playwright`、`playwright-core` 只有 `lib/`，缺 `package.json`，导致 `npx playwright test` 报 `Cannot find module 'playwright/test'`。npm 认为它们"已安装"不会重装，最终从 `node_modules/.package-lock.json` 删掉这三条清单项再 `npm install` 才恢复。
+- **`getByLabel('Message')` 命中了两个元素**：`Send message` 按钮的 `aria-label` 也包含 `Message`，`getByLabel` 默认是子串匹配。改用 `getByRole('textbox', { name: 'Message' })`。这类"可访问名称互相包含"的坑只在真实浏览器 + 严格模式下暴露，jsdom 单测不会报。
+- **沙箱的批量删除保护**：Playwright 每次运行前会清空 `test-results/`，一次删除 54 个文件触发 `SAFE_DELETE_BULK_CONFIRM_REQUIRED`，测试在启动前就失败。根因是 trace 开着时 Playwright 会持续写 screencast/network 分片（一次通过也留 111 个文件），下次运行前再统一清理。改成 trace 默认关闭（`E2E_TRACE=1` 才开）后，通过的一次运行只留一个 `.last-run.json`，可反复执行。`test-results/`、`playwright-report/` 本就在 `.gitignore` 里。
+- **Playwright CDN 下载极慢**：`npx playwright install chromium` 两分半仍只建了 `__dirlock`。本机已装 Chrome 与 Edge，于是给配置加了 `E2E_CHANNEL`，用 `channel: 'chrome'` 跑系统浏览器，整条套件 11.8 秒跑完。
+
+### 13.5 未做与后续
+
+- 全栈 E2E：Playwright 用例打桩 `/api/**`，只验证浏览器侧；对真实 uvicorn + Chroma 的点击链路仍未跑，等 KF-015 的 Key 问题解除后补一条。
+- 取消生成没有 E2E：`route.fulfill` 一次性返回整个 body，无法在中途观察取消，该行为由 `chatStream.test.js` 与 `App.streaming.test.js` 覆盖；要补需换成可分段输出的桩服务。
+- 上传异步化（S5/P1-05）：KF-006 只剩这一段。
+- KF-018 剩余部分：当前会话 ID 未进 URL/存储，刷新后要重新点。
+- CI 接线（KF-013）：门禁脚本已支持 `-RunE2E`，但还没有 workflow；CI 里还得先解决 chromium 下载。

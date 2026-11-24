@@ -1,10 +1,10 @@
 # CODEBUDDY.md
 
 > WorkBuddy 与其他新 Agent 的项目接手入口
-> 快照: 2026-11-23（Asia/Shanghai）
+> 快照: 2026-11-24（Asia/Shanghai）
 > 当前分支: `codex/p0-verification`
-> 当前 HEAD: `b9aa0cb`
-> 当前工作区: S4 认证与上传安全的未提交实现，质量门禁未通过
+> 当前 HEAD: `c494861`
+> 当前工作区: P3-02..P3-06 与 KF-004/KF-006/KF-010/KF-020 的未提交实现，质量门禁已绿
 
 ## 1. 先读什么
 
@@ -25,19 +25,19 @@
 
 ## 2. 项目一句话
 
-KnowFlow AI 是一个基于 FastAPI、React、SQLite、ChromaDB 的 PDF/DOCX 文档问答项目。已提交到 S3 的解析、文档注册表和会话持久化基线；S4 正在补 JWT、所有权、上传校验和限流，但当前未提交、未验收，且存在跨用户向量检索泄漏风险。
+KnowFlow AI 是一个基于 FastAPI、React、SQLite、ChromaDB 的 PDF/DOCX 文档问答项目。S1/S2/S3 与 S4（JWT、所有权、上传校验、限流、旧库迁移）已实现，前端主流程（注册 → 上传 → 流式问答 → 结构化引用 → 会话管理）可用；当前门禁 139 backend / 48 frontend 通过。剩余大头是 S5 异步索引、S6 向量治理、S7 检索评估与部署可观测性。
 
 ## 3. 当前绝对不可声称的能力
 
 在完成验收前，禁止把以下内容写成已完成：
 
-- “支持多用户安全使用”：Chroma chunk 没有 `owner_id`，不带 `document_id` 的聊天可能检索全局集合。
-- “浏览器主流程可用”：前端没有注册、登录或 Bearer Token，上传和聊天会收到 401。
-- “P1-06 已完成”：Ruff 和 pytest 当前为红，配置示例、迁移和前端认证未收口。
-- “当前测试全绿”：2026-11-23 的实测为 Ruff 2 错、pytest 72 passed / 2 failed。
+- “生产级多用户安全使用”：有 `owner_id` 隔离与限流，但没有 RBAC，限流是进程内计数，令牌不能服务端吊销。
+- “浏览器主流程已端到端验收”：Playwright 用例打桩 `/api/**`，真实后端 + 真实模型的点击链路仍未跑。
 - “Docker 可部署”：本机没有 Docker，Compose 与 Nginx 代理未运行验证。
 - “真实模型问答已验证”：当前没有可用 Gemini/OpenAI Key。
 - “零向量检索有语义排序”：当前 `.venv` 未安装 Sentence Transformers/torch，零向量回退只是一条可运行的链路。
+- “提示注入已彻底防住”：当前是 prompt 层声明 + 渲染净化，没有对抗样本评测集。
+- “上传已异步”：上传仍在请求内解析与向量化（KF-006 剩余部分）。
 
 ## 4. 开始工作前
 
@@ -50,7 +50,7 @@ git log -5 --oneline
 
 确认：
 
-- 工作区里已有大量 S4 未提交改动，属于用户或前一 Agent 的工作，不要覆盖。
+- 工作区里有本轮 P3 与 KF 的未提交改动，属于用户或前一 Agent 的工作，不要覆盖。
 - 不执行 `git reset --hard`、`git checkout --`、`git add -A`。
 - 不删除任何原有文件，尤其不要清理 `backend/data/`、`backend/chroma_db/`、`backend/uploads/`，除非任务明确要求且先确认范围。
 - 文档任务默认只改 Markdown；业务代码、配置和测试必须由对应任务明确授权。
@@ -60,13 +60,13 @@ git log -5 --oneline
 
 按风险排序：
 
-1. **KF-001 Critical**：修复向量检索跨用户泄漏。A 用户带或不带 `document_id` 都不能返回 B 用户文本；还要覆盖初始召回为空后的 generic query fallback，避免它丢掉 `document_id` 过滤。需要双用户测试和旧向量重建方案。
-2. **KF-003 High**：修复 S4 测试签名和 Ruff 导入错误，恢复后端门禁。
-3. **KF-002 High**：给前端补注册、登录、Token 注入、401 清理和错误反馈。
-4. **KF-004/KF-005 High**：补旧数据库迁移策略和 JWT/限流示例配置。
-5. **KF-006 High**：按 ADR-005 把解析、embedding 和 RAG 移出请求线程或事件循环。
+1. **S5 / P1-05 / KF-006 High**：先写 ADR-005，再把上传的解析、embedding 和 Chroma 写入移出请求线程，提供 `/api/jobs/{id}` 进度查询。聊天两个端点已完成线程池化，不要再退回同步调用。
+2. **S6 / P1-07 / KF-007 Medium**：显式 cosine、记录 `embedding_model`/`embedding_dim`、拒绝跨模型查询。
+3. **S7 / P2-01 / KF-013 Medium**：golden set 与 recall@k/MRR 基线，同时把 Playwright 与 CI 接上。
+4. **KF-018 Low**：把当前会话 ID 写进 URL 或存储，刷新后恢复；顺带做侧栏分页。
+5. **KF-010 Medium**：限流换 Redis 前，先明确可信代理与 `X-Forwarded-For` 策略。
 
-不要为了先做新功能而跳过前四项；S5 之后的任务依赖一条可验证的安全主链路。
+已完成、不要重复做：KF-001、KF-002、KF-003、KF-004、KF-005、KF-008、KF-011、KF-019、KF-020，以及 P2-04/P2-06/P3-01..P3-06。
 
 ## 6. 任务执行流程
 
@@ -87,20 +87,28 @@ git log -5 --oneline
 
 | 路径 | 职责 | 交接注意 |
 |---|---|---|
-| `backend/app/main.py` | FastAPI 应用、CORS、中间件、路由注册 | 当前工作区有 S4 改动 |
-| `backend/app/core/config.py` | pydantic-settings 配置 | JWT 和限流字段在当前工作区；示例配置未同步 |
+| `backend/app/main.py` | FastAPI 应用、CORS、中间件、路由注册 | 无状态，改动需同步 `docs/architecture.md` |
+| `backend/app/core/config.py` | pydantic-settings 配置 | JWT 与限流字段已进示例；生产缺密钥启动即失败 |
 | `backend/app/core/dependencies.py` | 当前用户依赖 | 未认证返回 401；缺 JWT 配置返回 503 |
 | `backend/app/core/security.py` | scrypt 与 JWT | 不得记录密码或密钥 |
-| `backend/app/core/rate_limit.py` | 进程内滑动窗口 | 不跨 worker，不处理可信代理 |
-| `backend/app/db/models.py` | User、Document、Conversation、ChatMessage | `owner_id` 变更缺少旧库迁移 |
-| `backend/app/routers/auth.py` | 注册、登录 | 当前工作区 |
-| `backend/app/routers/documents.py` | 上传与文档生命周期 | 上传同步索引，需 MIME/magic bytes/大小校验 |
-| `backend/app/routers/chat.py` | 问答与会话读取 | `async def` 内部调用同步 RAG |
-| `backend/app/services/document_processor.py` | 解析、分块、embedding、Chroma 写入/查询 | 当前 chunk 无 `owner_id`；直接依赖 Chroma |
-| `backend/app/services/rag_service.py` | 检索、上下文、Gemini/OpenAI/离线回退 | 不带 `document_id` 时全集合检索，见 KF-001 |
+| `backend/app/core/rate_limit.py` | 进程内滑动窗口 | 不跨 worker，不处理可信代理（KF-010），边界有 5 个单测 |
+| `backend/app/db/models.py` | User、Document、Conversation、ChatMessage | `owner_id` 为非空外键；旧库走 `scripts/migrate_s2_s3_database.py` |
+| `backend/app/db/legacy_migration.py` | SQLite 表重建迁移 | 只读 `_plan()`；`--apply` 才动数据，先备份，失败整笔回滚 |
+| `backend/app/models/events.py` | SSE 五个事件模型 | 改字段等于改协议，先看 ADR-003 |
+| `backend/app/routers/auth.py` | 注册、登录 | 有按 IP 的滑动窗口限流 |
+| `backend/app/routers/documents.py` | 上传与文档生命周期 | 上传同步索引（KF-006），必须保留 MIME/magic bytes/大小校验 |
+| `backend/app/routers/chat.py` | 问答、流式回答与会话 CRUD | 检索走 `run_in_threadpool`，别退回同步调用 |
+| `backend/app/services/document_processor.py` | 解析、分块、embedding、Chroma 写入/查询 | chunk 带 `owner_id`；读取必须经 `chunk_scope` |
+| `backend/app/services/rag_service.py` | 检索、上下文、Gemini/OpenAI/离线回退 | `_build_prompt` 内含提示注入约束，改动需同步测试 |
 | `backend/app/services/document_service.py` | 文档状态、所有权、删除/reindex 编排 | 外部存储无法参与数据库事务 |
-| `backend/app/services/conversation_service.py` | 会话与消息持久化 | 按 owner 查询；切换文档返回 409 |
-| `frontend/src/App.js` | 当前单文件 UI | 没有认证，允许 `.doc`，换文档不清旧会话 |
+| `backend/app/services/conversation_service.py` | 会话与消息持久化、列表/重命名/删除 | 按 owner 查询；切换文档返回 409 |
+| `frontend/src/App.js` | 编排层：会话/文档/流式状态 | 只做编排，渲染细节在各组件 |
+| `frontend/src/auth.js` | 会话存储、Axios 实例、401 处理 | 令牌存 `localStorage`，代价见 AUTH-002 |
+| `frontend/src/chatStream.js` | `fetch` + `ReadableStream` 解析 SSE | 分帧逻辑有 11 个用例，改动必须补测 |
+| `frontend/src/Markdown.js` | `marked` + `DOMPurify` 净化 | 任何 `FORBID_TAGS` 放宽都要评审 |
+| `frontend/src/Sidebar.js` / `MessageList.js` / `Composer.js` | 侧栏、消息与输入区 | 可访问性属性被测试依赖，改名要同步 |
+| `frontend/src/data.js` | 文档与会话 API 封装 | 路径变更需同步 README 的 API 表 |
+| `frontend/tests/e2e/` | Playwright 浏览器冒烟 | 打桩 `/api/**`，不需要后端 |
 | `frontend/src/config.js` | API 地址 | 必须由环境变量或同源配置提供 |
 | `docs/adr/` | 正式决策 | 重大变更先新增 ADR |
 

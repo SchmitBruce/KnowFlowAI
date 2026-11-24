@@ -15,17 +15,17 @@
 
 当前架构最关键的边界事实：
 
-- 关系数据库中的文档和会话已按 `owner_id` 查询。
-- ChromaDB 中的 chunk 只有 `document_id`，没有 `owner_id`。
-- 聊天请求允许不传 `document_id`；此时 RAG 查询整个集合，可能命中其他用户文档。
-- 前端尚未发送认证 Token。
-- 上传和聊天仍在请求内同步执行解析、向量化和模型调用。
+- 关系数据库中的文档和会话按 `owner_id` 查询；旧库需要走 `scripts/migrate_s2_s3_database.py` 迁移成非空外键（KF-004）。
+- ChromaDB 中的 chunk 已写入 `owner_id`，所有读取经 `chunk_scope(owner_id, document_id)`，含无 `document_id` 的全库检索（KF-001）。
+- 聊天请求允许不传 `document_id`；此时仍以 `owner_id` 约束集合，且初始召回为空后的兜底查询继续带该过滤条件。
+- 前端持有 JWT 并注入 `Authorization`，流式请求自行设置请求头（`EventSource` 无法带 Token，见 ADR-003）。
+- 上传仍在请求内同步解析、向量化和模型调用；聊天的单条与批量端点已移入线程池（KF-006 部分完成）。
 
 ## 2. 当前运行时拓扑
 
 ```mermaid
 flowchart LR
-    B[Browser / React SPA] -->|HTTP, 当前无 Bearer Token| N[Nginx 或 React Dev Server]
+    B[Browser / React SPA] -->|HTTP + Bearer Token| N[Nginx 或 React Dev Server]
     N -->|/api| A[FastAPI]
     A --> M[RequestContextMiddleware]
     A --> R1[Auth Router]
@@ -321,23 +321,32 @@ POST /api/chat/stream
   -> 客户端断开：落库已产出的部分答案；零产出则删除新建会话
 ```
 
+会话管理（P3-04）：
+
+```text
+GET    /api/chat/?limit&offset   -> 当前用户的会话摘要 + 总数，updated_at 倒序
+PATCH  /api/chat/{id}            -> 重命名（1–60 字符，空白折叠），越权 404
+DELETE /api/chat/{id}            -> 204，级联删除消息
+```
+
+列表用 `outerjoin` + `count` 一次取出消息数，避免 N+1；`selectinload` 预载文档名，摘要里不需要额外查询。
+
 当前 RAG：
 
 ```text
 query
   -> 基于关键词调整检索数量
   -> DocumentProcessor.search_documents
-  -> 若 document_id 存在，加 Chroma where 过滤
+  -> 始终带 owner_id 过滤；有 document_id 时再与它取交集
   -> 距离阈值过滤
-  -> 无结果时读取前 10 个 chunk 作为 fallback
-  -> generic query 的二次 search_documents 未继续传 document_id
-  -> prompt 拼装
+  -> 无结果时读取前 10 个 chunk 作为 fallback（同样带 owner_id）
+  -> prompt 拼装（摘录标记为不可信数据，并以 [End of Document Content] 收尾）
   -> Gemini
   -> OpenAI
   -> Offline Mode
 ```
 
-关键缺陷：没有 `document_id` 时，`search_documents` 和 fallback 都会查询整个集合；即使传了 `document_id`，初始召回为空后的 generic query 也会丢掉该过滤条件。两种情况都没有 `owner_id` 可用来隔离用户。
+已修复的关键缺陷：无 `document_id` 时的全库检索和 generic query 的二次查询都带 `owner_id`（KF-001）；文档内指令在 prompt 中被显式声明为数据，前端渲染再做 DOMPurify 净化（KF-020）。
 
 ### 4.5 删除级联
 
@@ -374,7 +383,7 @@ SQLite 必须启用外键才可依赖级联，当前 engine 已监听连接执�
 
 ## 6. 并发与性能边界
 
-- `POST /api/chat/` 是 `async def`，但内部同步调用 `rag_service.query`，会阻塞事件循环；流式端点已把检索与生成放入线程池，批量端点尚未改造。
+- `POST /api/chat/` 与 `POST /api/chat/stream` 的检索与生成都通过 `run_in_threadpool` 执行，不再阻塞事件循环；回归测试用 `asyncio.get_running_loop()` 探针断言这一点。
 - `POST /api/chat/stream` 的检索、token 迭代与持久化都在线程池执行；每个活跃流占用一个 worker 线程与一个短生命周期数据库会话。
 - `POST /api/documents/upload` 是同步函数，FastAPI 会放到线程池；仍会占用线程直到索引完成。
 - Sentence Transformer 首次加载、OpenAI/Gemini 调用、Chroma 写入都是同步操作。
@@ -447,10 +456,10 @@ Browser
 - 没有任务层。
 - 没有真正的 VectorStore/Retriever 协议。
 - 没有 provider abstraction 的独立接口层。
-- SSE 事件协议与结构化引用已分别于 P2-06、P2-04 落地，但前端消费仍在 P3-02。
+- SSE 事件协议（P2-06）、结构化引用（P2-04）与前端流式消费（P3-02）均已落地；会话侧栏与文档管理在前端拆成 `Sidebar` / `MessageList` / `Composer` / `Markdown` / `data.js` 五个模块。
 - 没有检索评估。
 - 没有生产数据库、对象存储和分布式限流。
-- 前端仍是单文件应用，没有状态层、组件拆分和可访问性测试。
+- 前端有 React Testing Library 单测与 Playwright 浏览器冒烟，但 Playwright 用例目前打桩 `/api/**`，还不算全栈 E2E，也没有进入 CI。
 
 ## 9. 关键架构约束
 

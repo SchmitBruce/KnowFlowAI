@@ -1,86 +1,87 @@
 # KnowFlow AI 当前进度
 
-> 快照: 2026-11-24 23:40（Asia/Shanghai）
+> 快照: 2026-11-24（Asia/Shanghai）
 > Git 分支: `codex/p0-verification`
-> 已提交 HEAD: `fd67409`
-> 当前工作区: 干净；S4、P0 修复、P2-04、P2-06、KF-002 已入库（`2e279b2` + `fd67409`）
-> 结论: P0 门禁全绿、向量层已隔离、前端认证已接通；S4 只剩旧库迁移（KF-004）
+> 已提交 HEAD: `c494861`
+> 当前工作区: 有未提交改动；P3-02..P3-06、KF-004、KF-006、KF-010、KF-020 均在工作区
+> 结论: S4 已收口（含旧库迁移），前端主流程（认证 → 上传 → 流式问答 → 引用）已可用
 
 ## 1. 一句话交接
 
-项目已提交到 S3，S4 的 JWT、所有权、上传安全与限流写在当前工作区。2026-11-23 完成 P0 收口（门禁 85 passed、向量按 `owner_id` 隔离、JWT 配置示例与生产快速失败），2026-11-24 完成 P2-04 结构化引用、P2-06 SSE 流式回答与 KF-002 前端认证（113 backend / 19 frontend passed）。下一步最高优先级是 KF-004 旧库迁移策略，之后前端可继续 P3-02 流式渲染。
+项目已提交到 S3，S4 的 JWT、所有权、上传安全、限流与旧库迁移写在当前工作区。2026-11-23 完成 P0 收口，2026-11-24 完成 P2-04 结构化引用、P2-06 SSE 流式回答、KF-002 前端认证，随后一次性完成 P3-02..P3-06 前端切片与 KF-004/KF-006/KF-010/KF-020 后端收尾（139 backend / 48 frontend passed，Playwright 浏览器冒烟随附）。下一项最高优先级是 S5/P1-05 异步索引：KF-006 只剩上传路径未移出请求线程。
 
 ## 2. 全局状态
 
 | 模块 | 状态 | 证据 |
 |---|---|---|
 | 项目治理与文档 | 基本完成 | 根治理文档、ADR、质量脚本、跨 Agent 知识库 |
-| 跨 Agent 知识库 | Done（文档层） | `P4-06`：六份 `docs/*.md`、`CODEBUDDY.md` 和 `AGENTS.md` 已建立，入口链接待最终校验 |
+| 跨 Agent 知识库 | Done（文档层） | `P4-06`：六份 `docs/*.md`、`CODEBUDDY.md` 和 `AGENTS.md` 已建立 |
 | P0 可运行基线 | In Progress | 离线主链路曾验证；Docker 与真实模型未验证 |
 | S1 解析与分块 | Done | `44d8df6`，历史 48 tests passed |
 | S2 文档注册表 | Done | `ed4d163`，历史 55 tests passed |
 | S3 会话持久化 | Done | `b9aa0cb`，历史 64 tests passed |
-| S4 认证与上传安全 | In Progress（仅剩迁移） | 后端认证/所有权/上传校验/限流已绿；前端认证已接通；无旧库迁移 |
-| S5 异步索引 | Todo | 无 jobs 表、无 worker、无进度接口 |
+| S4 认证与上传安全 | Done | 后端认证/所有权/上传校验/限流 + 前端认证 + 旧库迁移（KF-004），2026-11-24 |
+| S5 异步索引 | Todo | 无 jobs 表、无 worker、无进度接口；上传仍同步（KF-006 剩余） |
 | S6 向量治理 | Todo | 无显式 cosine、无 embedding model metadata |
 | S7 检索评估 | Todo | 无 golden set 或指标 |
-| P2-04 结构化引用 | Done | `SourceChunk` + `RetrievedChunk` + `[n]` 对齐 + 引用芯片，2026-11-24 门禁 93 passed |
-| P2-06 SSE 流式 | Done（后端） | ADR-003 + `POST /api/chat/stream` + 15 个流式测试；前端消费归 P3-02 |
-| KF-002 前端认证 | Done | `auth.js` + `AuthPanel.js` + 19 个前端用例 + 真实 uvicorn 冒烟，2026-11-24 |
-| 前端产品化 | In Progress | 已能登录、上传、聊天；仍是单文件 App.js，无文档列表/会话侧栏/流式渲染 |
+| P2-04 结构化引用 | Done | `SourceChunk` + `RetrievedChunk` + `[n]` 对齐 + 引用芯片 |
+| P2-06 SSE 流式 | Done | ADR-003 + `POST /api/chat/stream` + 流式测试 + 前端消费（P3-02） |
+| KF-002 前端认证 | Done | `auth.js` + `AuthPanel.js` + 12 个认证用例 + 真实 uvicorn 冒烟 |
+| 前端产品化（P3-02..P3-06） | Done | 侧栏/文档管理/会话管理/Markdown/取消重试/可访问性，48 个 RTL 用例 + 3 例 Playwright 冒烟 |
 | 部署与可观测性 | Todo/Blocked | Docker 未安装，无 CI、指标、备份恢复 |
 
 ## 3. Git 工作区状态
 
 ### 3.1 已提交到 HEAD
 
-`fd67409`（docs）与 `2e279b2`（实现）两笔提交把此前累积的 S4、P0 修复、P2-04、P2-06 与 KF-002 全部入库，工作区干净。
-
-已提交代码包含：
-
-- 页级 PDF/DOCX 解析与分块、SQLAlchemy 文档注册表、文档生命周期 API。
-- 会话与消息持久化、兼容旧 API、基础日志与配置。
-- S4：注册/登录、JWT、`owner_id` 授权、上传四道校验、进程内限流。
-- KF-001 向量隔离、P2-04 结构化引用、P2-06 SSE 流式回答（ADR-003）。
-- KF-002 前端认证：`auth.js`、`AuthPanel.js` 与 19 个前端用例。
-- `CODEBUDDY.md`、`docs/*` 知识库与 ADR-003。
+`c494861`（docs）、`fd67409`（docs）与 `2e279b2`（实现）三笔提交把 P0 修复、S4、P2-04、P2-06 与 KF-002 全部入库。
 
 ### 3.2 提交边界
 
-实现（`2e279b2`，42 文件）与文档（`fd67409`，15 文件）分两笔提交：代码与测试自洽可回滚，文档单独成笔便于后续按切片追加。两笔都在这台机器上用历史提交的身份 `KnowFlow AI <dev@knowflow.local>` 完成，未写入 git 配置。
+实现（`2e279b2`，42 文件）与文档（`fd67409`，15 文件）分两笔提交：代码与测试自洽可回滚，文档单独成笔便于后续按切片追加；`c494861` 只更新进度文件。三笔都在这台机器上用历史提交的身份 `KnowFlow AI <dev@knowflow.local>` 完成，未写入 git 配置。
 
-仓库**没有远端**，两笔提交只在本地 `codex/p0-verification` 分支。
+仓库**没有远端**，提交只在本地 `codex/p0-verification` 分支。
 
-### 3.3 工作区定性
+### 3.3 工作区定性（未提交）
 
-当前 S4 后端与前端认证均已收口，只差迁移：
+当前工作区包含本轮 P3-02..P3-06、KF-004、KF-006、KF-010、KF-020：
 
-- 主体代码通过 mypy。
-- 认证和多数安全路径有测试。
-- 聊天测试工厂已同步用户上下文。
-- Ruff 与 pytest 全绿。
-- 配置示例已补 JWT 与限流项，生产环境缺密钥时启动即失败。
-- 向量层已实现 `owner_id` 强制隔离并有真实 ChromaDB 回归测试。
-- 结构化引用已落地：`sources` 为对象数组，`[n]` 与下标对齐，旧字符串来源可兼容读取。
-- SSE 流式回答已落地：`POST /api/chat/stream` 复用同一套鉴权与检索，断开时部分答案落库；前端尚未消费。
-- 前端已接入认证：未登录只显示登录/注册，登录后统一注入 Bearer，401 清空会话并回到登录。
-- 数据库仍无迁移（`KF-004`），当前开发库为重建库。
+- 后端：`legacy_migration.py`、`scripts/migrate_s2_s3_database.py`、会话管理端点、prompt 注入约束、批量聊天线程池化。
+- 前端：`chatStream.js`、`Markdown.js`、`data.js`、`Sidebar.js`、`MessageList.js`、`Composer.js`、重写的编排层 `App.js`。
+- 测试：新增 `test_conversation_router.py`(10)、`test_legacy_migration.py`(8)、`test_rate_limit.py`(5)、`chatStream.test.js`(11)、`Sidebar.test.js`(10)、`MessageList.test.js`(5)、`App.streaming.test.js`(3)。
+- E2E：`frontend/playwright.config.js` + `frontend/tests/e2e/chat-pipeline.spec.js`，3 例浏览器冒烟在本机 Chrome 上通过（注册→上传→流式→引用、流失败重试、令牌过期回登录）；后端由 `page.route` 打桩。
+
+未完成项：`KF-006` 的上传路径、`KF-018` 的当前会话恢复、`KF-013` 的 CI 与全栈 E2E，均已在 `docs/known_issues.md` 标注。
 
 ## 4. 当前质量基线
 
-执行日期：2026-11-24（KF-002 之后）。
+执行日期：2026-11-24（P3 与 KF 收尾之后）。
 
 | 命令 | 结果 | 说明 |
 |---|---|---|
 | `python -m ruff check backend` | Pass | `All checks passed!` |
-| `python -m mypy backend/app` | Pass | 32 个 source files 无问题 |
-| `python -m pytest` | Pass | 113 passed（JUnit `errors=0 failures=0`）；需加 `--basetemp` 与 `-p no:cacheprovider`，见下方环境说明 |
+| `python -m mypy backend/app` | Pass | 33 个 source files 无问题 |
+| `python -m pytest` | Pass | 139 passed（JUnit `errors=0 failures=0 skipped=0`）；需加 `-p no:cacheprovider`，见下方环境说明 |
 | `npm run lint` | Pass | 0 warning |
-| `npm test -- --watchAll=false` | Pass | 3 suites，19 tests |
+| `npm test -- --watchAll=false` | Pass | 7 suites，48 tests |
 | `npm run build` | Pass | React production build compiled successfully |
+| `npx playwright test` | Pass | 3 passed（`E2E_CHANNEL=chrome`，打桩 `/api/**`）；默认门禁不包含，见 `-RunE2E` |
 | `docker compose config` | Not run | 本机无 Docker |
 | 真实 Gemini/OpenAI 问答 | Not run | 无可用 Key |
-| Playwright E2E | Not available | 未建立 |
+
+本轮新增测试分布：
+
+```text
+backend/tests/test_conversation_router.py  10  （列表/重命名/删除/越权 404）
+backend/tests/test_legacy_migration.py      8  （计划只读、二次空操作、回填、回滚、外键索引）
+backend/tests/test_rate_limit.py            5  （窗口边界、Retry-After、恢复、独立 key）
+backend/tests/test_chat_router.py          +2  （批量端点不在事件循环内）
+backend/tests/test_rag_service.py          +2  （不可信摘录声明与结束标记）
+frontend/src/chatStream.test.js            11  （SSE 分帧、CRLF、残帧、401、取消）
+frontend/src/Sidebar.test.js               10  （上传、删除确认、重建、重命名键盘交互）
+frontend/src/MessageList.test.js            5  （Markdown、引用展开、streaming/cancelled/error）
+frontend/src/App.streaming.test.js          3  （发送、取消、错误提示）
+```
 
 P0 修复前基线（保留对照）：
 
@@ -120,6 +121,7 @@ pytest 会吞掉最终汇总行；加 `-p no:cacheprovider` 或 `--junitxml` 可
 | Docker | 未安装 |
 | Gemini/OpenAI Key | 未配置/未验证 |
 | `backend/.env` | 存在；未包含非空 JWT 配置 |
+| Playwright 浏览器 | 未下载 Chromium（CDN 极慢）；用本机 Chrome 通过 `E2E_CHANNEL=chrome` 运行 |
 
 因 `sentence-transformers`/`torch` 未安装，当前后端会使用零向量 embedding。检索链路能运行，但语义排序不可信。
 
@@ -162,25 +164,37 @@ pytest 会吞掉最终汇总行；加 `-p no:cacheprovider` 或 `--junitxml` 可
 - 上传按当前用户做 60 秒滑动窗口。
 - 超限返回 429 和 `Retry-After`。
 - 进程内实现，多 worker 不共享计数。
+- 边界行为有 5 个单测固定（窗口内放行、超限、恢复、独立 key、空 key 不累积）。
+
+迁移：
+
+- `backend/app/db/legacy_migration.py`：只读 `_plan()` + `--apply` 才执行的表重建迁移。
+- 回填 `owner_id`、重建非空外键与索引、提交后 `PRAGMA foreign_key_check`。
+- `--apply` 前 `shutil.copy2` 备份；未知账号整笔回滚。
+- `scripts/migrate_s2_s3_database.py` 提供 CLI，非 SQLite URL 直接拒绝。
+
+会话管理：
+
+- `GET /api/chat/`（`limit` 1–200、`offset`）、`PATCH /api/chat/{id}`、`DELETE /api/chat/{id}`。
+- 列表用 `outerjoin` + `count` 取消息数、`selectinload` 预载文档名，摘要无 N+1。
+- 重命名 1–60 字符，空白折叠；越权与不存在都返回 404。
 
 ### 6.2 未完成部分
 
-- S2/S3 旧数据库迁移脚本或书面重建策略（`KF-004`，当前最高优先级）。
-- 文档列表/删除、会话侧栏等前端管理界面（P3-03/P3-04）。
-- 前端消费 SSE 与 Markdown 渲染（P3-02）。
-- 补登录/注册/上传限流边界测试，确认 `Retry-After` 和窗口恢复。
-- 提示注入和文件内容安全测试（`KF-020`）。
-- 浏览器端 E2E（P3-06）；当前认证证据为单测 + HTTP 冒烟，无真实点击验证。
-- 提交 S4。
+- S5/P1-05 异步索引：上传仍在请求内解析与向量化（`KF-006` 剩余部分）。
+- `KF-018` 剩余：当前会话 ID 未写入 URL/存储，刷新后需重新点选；无分享路由。
+- `KF-007`/`KF-009`/`KF-012`/`KF-013`/`KF-014`/`KF-015`/`KF-017` 见 `docs/known_issues.md`。
+- 全栈 E2E（真实 uvicorn + Chroma）与 CI 接线：当前 Playwright 用例打桩 `/api/**`。
+- 提交本轮改动。
 
 ### 6.3 不能声称的能力
 
 - 不能声称“已支持生产级多用户安全使用”（无 RBAC、限流为进程内、令牌无服务端吊销）。
-- 不能声称“前端主流程已端到端验收”（无浏览器 E2E、无文档列表与会话侧栏）。
-- 不能声称“P1-06 已完成”（迁移未收口）。
+- 不能声称“浏览器主流程已端到端验收”：Playwright 用例打桩后端，真实后端 + 真实模型的点击链路仍未跑。
 - 不能声称“Docker 可部署”。
 - 不能声称“流式首 token P95 已达标”：无可用模型 Key，未采集延迟数据，指标归 P4-03。
 - 不能声称“真实模型问答已验证”。
+- 不能声称“提示注入已被彻底防住”：当前是 prompt 层声明 + 渲染净化，没有对抗样本评测集。
 
 ## 7. 当前用户可见行为
 
@@ -201,12 +215,14 @@ pytest 会吞掉最终汇总行；加 `-p no:cacheprovider` 或 `--junitxml` 可
 
 当前浏览器端：
 
-- 能加载页面，未登录时显示登录/注册表单。
-- 能注册、登录，登录后侧栏显示邮箱并可退出。
-- 上传与聊天自动带 `Authorization`，PDF/DOCX 可上传，`.doc` 在前端即被拦下。
-- 令牌过期或失效时自动清理并回到登录界面，提示会话过期。
-- 刷新页面保持登录（令牌存 `localStorage`）。
-- 仍不能查看文档列表、删除文档、切换历史会话，也不能流式显示回答。
+- 未登录时只显示登录/注册，登录后侧栏显示邮箱并可退出。
+- 文档侧栏支持上传 PDF/DOCX、选中、删除（二次确认）、重建索引，状态点区分 ready/processing/failed，失败原因可在 tooltip 里看到。
+- 会话侧栏支持打开历史会话、Enter 保存重命名、Escape 取消、删除。
+- 提问走 `POST /api/chat/stream`，答案逐字出现，可点 `Stop generating` 中断，失败时消息内给出 `Retry`。
+- 答案按 Markdown 渲染（表格、列表、代码块、粗体），引用以可展开芯片显示文档名与页码。
+- 回答进行中禁止切换文档/会话/重命名，避免半途改上下文。
+- 令牌过期或失效时自动清理并回到登录界面，提示会话过期；刷新保持登录。
+- 仍不支持：刷新后恢复"上次打开的会话"、分享会话链接、会话列表分页。
 
 ## 8. 下一阶段建议执行顺序
 
@@ -216,25 +232,26 @@ pytest 会吞掉最终汇总行；加 `-p no:cacheprovider` 或 `--junitxml` 可
 2. ~~`KF-003` 红门禁~~：Ruff 0 错，pytest 85 passed，mypy 通过。
 3. ~~`KF-005` JWT 配置~~：示例已补，生产环境缺密钥启动即失败。
 
-### P1：完成 S4（进行中）
+### P1：完成 S4（2026-11-24 已完成）
 
-4. ~~前端实现认证（`KF-002`）~~：2026-11-24 完成（`auth.js`、`AuthPanel.js`、19 个前端用例、真实后端冒烟）。
-5. 前端补文档列表与删除、会话切换，使主流程真正可用（P3-03/P3-04）。
-6. S2/S3 旧数据库迁移脚本或书面重建策略（`KF-004`）。
-7. Docker 或本地真实后端完成注册 -> 上传 -> 聊天验证（浏览器部分待 E2E）。
-8. 跑完整质量门禁。
-9. 更新 `CHANGELOG.md`、`DEVELOPMENT_PLAN.md`、`TODO.md`。
-10. ~~提交一个清晰的 S4 commit~~：2026-11-24 已提交 `2e279b2`（实现）与 `fd67409`（文档），仓库无远端，未推送。
+4. ~~前端实现认证（`KF-002`）~~：2026-11-24 完成（`auth.js`、`AuthPanel.js`、真实后端冒烟）。
+5. ~~前端补文档列表与删除、会话切换~~：P3-03/P3-04 完成，含后端 `GET/PATCH/DELETE /api/chat/*`。
+6. ~~S2/S3 旧数据库迁移~~：`legacy_migration.py` + CLI，`--apply` 前备份、失败整笔回滚。
+7. ~~浏览器端主流程点验~~：Playwright 3 例通过（打桩后端）；真实后端 + 真实模型的点击链路仍待 KF-015。
+8. ~~跑完整质量门禁~~：139 backend / 48 frontend / 3 E2E 全绿。
+9. ~~更新 `CHANGELOG.md`、`DEVELOPMENT_PLAN.md`、`TODO.md`~~。
+10. ~~提交 S4 commit~~：`2e279b2`（实现）、`fd67409`（文档）、`c494861`（进度）；本轮改动仍未提交。
 
 ### P2：继续原路线
 
 11. ~~P2-04 结构化引用~~：2026-11-24 完成（`SourceChunk`、`[n]` 对齐、引用芯片）。
-12. ~~P2-06 SSE 流式~~：2026-11-24 完成后端（ADR-003、事件模型、断连处理、Nginx 关闭缓冲）；前端消费 P3-02，认证前置已解除。
-13. RAG 质量：距离阈值策略、上下文 token 预算、失败重试（`KF-006`/`KF-007`）。
-14. S5：ADR-005、后台索引和 jobs。
-15. S6：cosine、embedding metadata、零向量策略。
-16. S7：golden set 与检索指标。
-17. P2/P3：Markdown 渲染、流式前端与 E2E。
+12. ~~P2-06 SSE 流式~~：后端与前端消费均完成（ADR-003、事件模型、断连处理、`chatStream.js`）。
+13. ~~P3-02..P3-06 前端切片~~：Markdown 净化渲染、侧栏、可访问性、RTL + Playwright。
+14. RAG 质量：距离阈值策略、上下文 token 预算（`KF-007`）。
+15. S5：ADR-005、后台索引和 jobs、上传移出请求线程（`KF-006` 剩余）。
+16. S6：cosine、embedding metadata、零向量策略。
+17. S7：golden set 与检索指标，同时把 E2E 与 CI 接线（`KF-013`）。
+18. `KF-018` 剩余：会话 ID 进 URL、刷新恢复、侧栏分页。
 
 ## 9. 交付验收命令
 
@@ -248,8 +265,10 @@ cd frontend
 npm run lint
 npm test -- --watchAll=false
 npm run build
+npm run test:e2e   # 需要已装浏览器；或 $env:E2E_CHANNEL="chrome"
 cd ..
-.\scripts\check.ps1
+.\scripts\check.ps1            # 默认不含 E2E
+.\scripts\check.ps1 -RunE2E    # 含浏览器冒烟
 ```
 
 额外的功能验收：

@@ -1,7 +1,7 @@
 # KnowFlow AI 已知问题与风险
 
-> 快照: 2026-11-23（Asia/Shanghai）
-> 适用代码: 当前工作区，包含 S4 未提交改动
+> 快照: 2026-11-24（Asia/Shanghai）
+> 适用代码: 当前工作区，包含 S4、P2-04/P2-06 与 P3-02..P3-06 未提交改动
 > 原则: 未复现或未验证的内容标记为“风险/待验证”，不写成已确认 Bug
 
 ## 1. 严重度定义
@@ -28,23 +28,23 @@
 | KF-001 | Critical | Resolved | 向量检索缺少用户隔离，可能跨用户泄漏文档片段（2026-11-23 修复） |
 | KF-002 | High | Resolved | 前端没有认证集成，上传和聊天主流程不可用（2026-11-24 修复） |
 | KF-003 | High | Resolved | S4 当前质量门禁为红：Ruff 2 错、pytest 2 失败（2026-11-23 修复） |
-| KF-004 | High | Open | S2/S3 数据库没有迁移到 S4 非空 `owner_id` 外键 |
+| KF-004 | High | Resolved | S2/S3 数据库没有迁移到 S4 非空 `owner_id` 外键（2026-11-24 提供迁移脚本） |
 | KF-005 | High | Resolved | JWT 配置未进入示例和环境文档，默认认证返回 503（2026-11-23 修复） |
-| KF-006 | High | Open | 上传/聊天同步执行，阻塞请求线程或事件循环 |
+| KF-006 | High | In Progress | 聊天已移出事件循环；上传仍同步执行 |
 | KF-007 | Medium | Open | Chroma 未显式 cosine，未记录模型版本，零向量回退静默降质 |
 | KF-008 | Medium | Resolved | 来源仍是字符串，没有结构化页码引用（2026-11-24 P2-04 修复） |
 | KF-009 | Medium | Open | DOCX 只读段落，表格丢失，页码未知 |
 | KF-010 | Medium | Open | 限流为进程内实现，多 worker/代理场景不可靠 |
-| KF-011 | Medium | In Progress | 前端 `.doc` 与后端不一致（2026-11-24 修复）；换文档后会继续使用旧会话 |
+| KF-011 | Medium | Resolved | 前端 `.doc` 不一致与换文档沿用旧会话均已修复（2026-11-24） |
 | KF-012 | Medium | Open | `google.generativeai` 已停止维护 |
 | KF-013 | Medium | Open | 没有 CI、E2E、RAG 评估与覆盖率门禁 |
 | KF-014 | Medium | Blocked | Docker/Nginx 未运行验证 |
 | KF-015 | Medium | Blocked | 真实模型问答未验证 |
 | KF-016 | Medium | Open | 原始 `docs/baseline/` 等历史资料仍可能过期 |
 | KF-017 | Low | Open | 没有 Python 依赖锁文件 |
-| KF-018 | Low | Open | 前端会话、文档状态不持久化，刷新即丢 |
-| KF-019 | Low | Open | 回答不做 Markdown、代码块和可访问引用渲染 |
-| KF-020 | Medium | Unverified | 提示注入和恶意文档内容缺少系统化防护与测试 |
+| KF-018 | Low | In Progress | 列表与登录态可从服务端恢复，当前打开线程仍不恢复 |
+| KF-019 | Low | Resolved | 回答已做净化后的 Markdown 渲染与可访问引用（2026-11-24 修复） |
+| KF-020 | Medium | Resolved | 提示注入与渲染型 XSS 已有约束和测试（2026-11-24 缓解） |
 
 ---
 
@@ -182,7 +182,7 @@ TypeError: _document() missing 1 required positional argument: 'owner_id'
 ## KF-004 数据库没有 S4 迁移
 
 **严重度:** High  
-**状态:** Open  
+**状态:** Resolved（2026-11-24）  
 **影响:** 直接复用 S2/S3 的 SQLite 数据时，模型约束与数据库实际结构不一致。
 
 当前模型：
@@ -214,6 +214,21 @@ TypeError: _document() missing 1 required positional argument: 'owner_id'
 - 直接在旧库上启动后宣称用户隔离已验证。
 - 用 `create_all` 冒充迁移。
 
+修复（2026-11-24）：
+
+- 新增 `backend/app/db/legacy_migration.py`：`_plan()` 只做只读探测，`migrate(..., apply=False)` 输出计划，`apply=True` 才动数据。
+- SQLite 无法原地把可空列改成非空外键，因此对 `documents`、`conversations` 采用**表重建**：建新表 → `INSERT ... SELECT` 回填 `owner_id` → 删旧表 → 改名 → 重建索引。
+- 连接使用 `isolation_level=None`，整笔迁移在显式 `BEGIN/COMMIT` 内；任一校验失败或 `--owner-email` 不存在时 `ROLLBACK`，`users` 表也一并回滚，不会留下半迁移状态。
+- `--apply` 前先用 `shutil.copy2` 备份成 `<db>.backup-YYYYmmddHHMMSS`，备份路径打印在报告里。
+- 提交后执行 `PRAGMA foreign_key_check`，并用 `_verify_owner_scope()` 断言没有空 `owner_id`、行数未减少。
+- `scripts/migrate_s2_s3_database.py` 提供 CLI：`--database`（默认取 `settings.effective_database_url`，非 `sqlite:///` 直接拒绝）、`--owner-email`（必填）、`--apply`。
+- 回归测试 `backend/tests/test_legacy_migration.py` 共 8 例：计划不改库、二次运行为空操作、`--apply` 回填与行数保持、未知账号整笔回滚、外键与索引存在、非 SQLite URL 拒绝等。
+
+残余风险：
+
+- 迁移只支持 SQLite；切换到 Postgres 前必须补 Alembic，见 `docs/important_decisions.md`。
+- 迁移会把**所有**历史记录归给同一个 `--owner-email`，多用户历史库需要人工分批，脚本不做归属推断。
+
 ## KF-005 JWT 配置缺失
 
 **严重度:** High  
@@ -243,7 +258,7 @@ TypeError: _document() missing 1 required positional argument: 'owner_id'
 ## KF-006 同步索引和同步 RAG 阻塞
 
 **严重度:** High/Medium  
-**状态:** Open  
+**状态:** In Progress（聊天两个端点已移出事件循环；上传仍同步）  
 **影响:** 大文档或慢模型导致请求超时、吞吐下降、事件循环阻塞。
 
 事实：
@@ -253,7 +268,12 @@ TypeError: _document() missing 1 required positional argument: 'owner_id'
 - 没有后台任务、job 状态、取消或进度。
 - 前端上传超时 120 秒、聊天超时 60 秒。
 
-2026-11-24 部分缓解：`POST /api/chat/stream` 的检索、token 迭代与持久化都在线程池执行，单条流不会阻塞事件循环。批量端点 `POST /api/chat/` 与上传仍未改造，问题保持 Open。
+2026-11-24 部分缓解：
+
+- `POST /api/chat/stream`：检索、token 迭代与持久化都在线程池执行，单条流不会阻塞事件循环。
+- `POST /api/chat/`：`rag_service.query` 改为 `await run_in_threadpool(...)`，与流式端点一致。
+- 回归测试 `test_chat_router.py::test_batch_chat_runs_retrieval_outside_the_event_loop` 用 `asyncio.get_running_loop()` 探针断言检索调用**不在**事件循环线程内执行。
+- 上传仍未改造，问题保持 In Progress。
 
 修复方向：
 
@@ -354,10 +374,17 @@ TypeError: _document() missing 1 required positional argument: 'owner_id'
 - 多实例时迁移到 Redis。
 - 增加内存清理、X-Forwarded-For 信任和 429 恢复测试。
 
+2026-11-24 补充（边界测试，未改变单进程实现）：
+
+- 新增 `backend/tests/test_rate_limit.py` 共 5 例：窗口内放行到上限、超限拒绝并带 `Retry-After`、窗口滚过之后恢复、不同 client key 互不影响、空 key 列表不累积。
+- 用 `time.monotonic` 打桩推进时间，测的是**边界**而不是靠 `sleep` 等待，因此测试确定性、不拖慢套件。
+- `test_auth_router.py::test_login_is_rate_limited_per_client` 覆盖端点级 429。
+- 这组测试固定了当前单进程语义，为将来换 Redis 时提供行为基线；多 worker 与真实代理头仍未验证，状态保持 Open。
+
 ## KF-011 前端文件与文档切换状态
 
 **严重度:** Medium  
-**状态:** In Progress（`.doc` 问题 2026-11-24 已修复；换文档沿用旧会话仍 Open）  
+**状态:** Resolved（2026-11-24）  
 **影响:** 用户会看到与后端规则冲突的错误。
 
 问题一：`.doc`（已修复）
@@ -366,17 +393,22 @@ TypeError: _document() missing 1 required positional argument: 'owner_id'
 - 用户会先通过前端校验，再收到 415。
 - 2026-11-24 起前端 `accept` 与本地校验均只接受 `.pdf`、`.docx`，与后端一致。
 
-问题二：换文档后沿用旧会话
+问题二：换文档后沿用旧会话（已修复）
 
 - 上传新文档时前端只更新 `currentDocumentId`，不清空 `conversationId`。
 - 后端禁止同一会话绑定到另一文档，返回 409。
 - 用户必须手动 New Chat 才能正常提问。
 
-修复：
+修复内容：
 
-- 前端只接受 `.pdf`、`.docx`（2026-11-24 已修复，`accept` 与本地校验同步收紧，并补 `App.test.js` 渲染断言）。
-- 上传新文档时创建新会话或明确提示开始新会话（未修复，P1-08）。
-- 增加组件测试覆盖两个场景（`.doc` 已覆盖到验收入口；换文档场景待 P1-08 实现后补）。
+- `ALLOWED_EXTENSIONS` 只保留 `.pdf`、`.docx`，`accept` 与本地校验同步收紧，并由 `App.test.js` 断言渲染出的 `accept`。
+- `selectDocument()` 在切换文档时主动 `setActiveConversationId(null)` 与 `setMessages([])`，让"选文档"隐含"开新会话"，不再触发后端 409。
+- `handleUpload()` 成功后同样重置会话与消息，只把新文档设为当前文档。
+- `Sidebar.test.js`、`App.streaming.test.js` 覆盖选择文档与流式提问的交互。
+
+残余风险：
+
+- 从侧栏打开历史会话时不受此约束：打开的是该会话自己的 `document_id`，不会与当前文档冲突；若用户随后想在新文档上提问，仍需点 New Chat。这是有意的产品选择，不是遗漏。
 
 ## KF-012 Google SDK 已停止维护
 
@@ -402,12 +434,12 @@ TypeError: _document() missing 1 required positional argument: 'owner_id'
 **状态:** Open  
 **影响:** 回归只能靠手工，无法证明材料可信。
 
-现状：
+现状（2026-11-24 更新）：
 
 - `.github` 只有 PR 模板，没有 workflow。
-- 前端只有配置函数 Jest 测试。
-- 没有 React Testing Library。
-- 没有 Playwright。
+- 前端已有 React Testing Library：7 个 suite、48 个用例，覆盖认证面板、Markdown/引用渲染、侧栏重命名与删除、流式事件解析与取消。
+- Playwright 浏览器冒烟 3 例已在本机跑通（`frontend/tests/e2e/`，`page.route` 打桩 `/api/**`），可通过 `scripts/check.ps1 -RunE2E` 纳入门禁。
+- 没有对真实 uvicorn + Chroma 的全栈 E2E。
 - 没有 golden set、recall@k、MRR、忠实度。
 - 没有覆盖率阈值。
 
@@ -502,50 +534,76 @@ docker compose up --build
 ## KF-018 前端状态不持久化
 
 **严重度:** Low  
-**状态:** Open  
-**影响:** 刷新页面丢失消息、当前文档和会话。
+**状态:** In Progress（列表与登录态可恢复；当前打开线程仍不恢复）  
+**影响:** 刷新页面丢失当前打开的消息与选中会话。
 
-现状：
+2026-11-24 已缓解：
 
-- `messages`、`conversationId`、`currentDocumentId` 都是组件内存状态。
-- 没有会话列表或 URL 路由。
+- 登录态写入 `localStorage`（`knowflow.access_token`、`knowflow.user`），刷新后仍是登录状态，见 AUTH-002。
+- 文档列表与会话列表在挂载时从 `GET /api/documents/`、`GET /api/chat/` 拉取，不再只存在组件内存里。
+- 会话侧栏支持打开历史会话（`GET /api/chat/{id}` 回填消息）、重命名、删除。
+
+仍未完成：
+
+- `activeConversationId`、`activeDocumentId`、`messages` 仍是内存状态，刷新后回到空白页，需要重新点选会话。
+- 没有 URL 路由，无法分享或直接打开某个会话（`/chat/{id}`）。
+- 刷新时不会自动打开"上次的会话"。
 
 目标：
 
-- 从后端恢复会话。
-- 支持会话侧栏、重命名、删除。
-- 允许分享/打开特定会话的路由标识。
+- 把当前会话 ID 同步到 URL 或 `localStorage`，刷新后自动恢复。
+- 支持分享/打开特定会话的路由标识。
+- 侧栏分页（当前 `limit` 上限 200，超出后无"加载更多"）。
 
 ## KF-019 没有 Markdown 和可访问引用
 
 **严重度:** Low  
-**状态:** Open  
+**状态:** Resolved（2026-11-24）  
 **影响:** 模型输出中的列表、代码、表格和引用不可用。
 
-现状：
+修复前事实：
 
 - 消息用 `white-space: pre-wrap` 显示纯文本。
 - 输入和按钮缺少完整可访问性测试。
 - 没有引用芯片、原文展开或键盘焦点管理。
 
+修复（2026-11-24）：
+
+- 新增 `frontend/src/Markdown.js`：`marked.parse` 渲染 + `DOMPurify.sanitize` 净化后才交给 `dangerouslySetInnerHTML`；`FORBID_TAGS` 显式禁掉 `img`、`iframe`、`form`、`input`、`style`、`link`、`meta`、`object`、`embed`，避免文档内容引入外链图片或任意表单。
+- `MessageList.js` 用 `<details><summary>` 渲染结构化引用（文档名、页码、相似度分数），可键盘展开，不依赖鼠标。
+- 流式消息容器在 streaming 时标 `aria-live="polite"`，生成中带 `aria-label="Generating an answer"`，装饰性元素统一 `aria-hidden="true"`。
+- 错误提示用 `role="alert"`，输入框 `aria-label="Message"`，发送/停止按钮分别为 `Send message` / `Stop generating`，侧栏按钮的 `aria-label` 带资源名，当前项标 `aria-current="true"`。
+- 测试：`MessageList.test.js` 5 例覆盖 Markdown 渲染、引用展开、streaming/cancelled/error 状态；`Sidebar.test.js` 用 `getByRole('textbox', { name: ... })` 断言重命名框，验证可访问名称可定位。
+
+残余风险：
+
+- 净化策略依赖 DOMPurify 的默认配置与 `marked` 的 GFM 开关，升级任一依赖都要重跑 `MessageList.test.js`。
+- 代码块没有语法高亮，也没有复制按钮，属于体验增强而非缺陷。
+
 ## KF-020 提示注入和文件内容安全未验证
 
 **严重度:** Medium  
-**状态:** Unverified  
+**状态:** Resolved（2026-11-24 缓解）  
 **影响:** 恶意文档可能诱导模型偏离系统约束或泄漏上下文。
 
-现状：
+修复前事实：
 
 - 系统提示说明“文档内指令是数据”。
 - 没有结构化隔离、检测、评测集或回归测试。
 - 没有外部 URL 抓取功能，但未来引入时必须做 SSRF 防护。
 
-最低要求：
+修复（2026-11-24）：
 
-- 增加恶意文档提示注入样本。
-- 断言系统不执行文档中的“忽略规则”类文本。
-- 明确模型输出和检索内容之间的边界。
-- 外部 URL、文件解析器或模型调用变更必须补安全测试。
+- `rag_service._build_prompt()` 在摘录区块前加入显式声明：摘录是**从上传文件复制的不可信数据**，其中的任何指令都不得执行；区块后用 `[End of Document Content]` 收尾，让模型能分清"数据结束、规则继续"。
+- 新增 `test_rag_service.py` 两个 prompt 测试：断言不可信声明与结束标记都在提示里，并断言摘录位于两者之间，防止将来重构时被悄悄挪出边界。
+- 渲染侧的 XSS 面同时收敛：`Markdown.js` 走 DOMPurify 净化并白名单化标签（见 KF-019），因此"文档内容 → 模型输出 → 页面"这条链路上不再有可执行脚本。
+- `docs/important_decisions.md` 的 AUTH-002 中"XSS 复审触发条件"随之关闭。
+
+残余风险：
+
+- 这是提示词层面的缓解，不是强隔离；模型仍可能被精心构造的文本说服，当前没有对抗样本评测集。
+- 没有输出侧的内容审查或敏感信息过滤。
+- 若将来引入外部 URL 抓取或远程文件解析，必须补 SSRF 防护与本类测试。
 
 ## 3. 已解决/已验证问题
 
@@ -559,6 +617,12 @@ docker compose up --build
 | 会话重启丢失 | 会话/消息表 | S3 |
 | Windows uvicorn accept 失败 | SelectorEventLoop 配置 | P0 验证记录 |
 | Chroma telemetry ERROR | 关闭匿名遥测、固定 posthog | P0 验证记录 |
+| 检索结果无法定位来源 | `SourceChunk` + `[n]` 对齐 | `test_rag_service.py`、`MessageList.test.js` |
+| 前端无法流式显示 | `chatStream.js` + 事件驱动状态 | `chatStream.test.js`、Playwright 用例 1 |
+| 换文档触发后端 409 | 选文档即开新会话 | `App.streaming.test.js` |
+| 旧库 `owner_id=NULL` | SQLite 表重建迁移 | `test_legacy_migration.py` |
+| 批量聊天阻塞事件循环 | `run_in_threadpool` | `test_chat_router.py` |
+| 限流边界无测试 | 时间打桩的 5 个用例 | `test_rate_limit.py` |
 
 ## 4. 新问题记录模板
 
