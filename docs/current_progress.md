@@ -61,12 +61,12 @@
 |---|---|---|
 | `python -m ruff check backend` | Pass | `All checks passed!` |
 | `python -m mypy backend/app` | Pass | 33 个 source files 无问题 |
-| `python -m pytest` | Pass | 139 passed（JUnit `errors=0 failures=0 skipped=0`）；需加 `-p no:cacheprovider`，见下方环境说明 |
+| `python -m pytest` | Pass | 139 passed（JUnit `errors=0 failures=0 skipped=0`）；本机默认临时目录不可用时加 `PYTEST_BASETEMP`，见下方环境说明 |
 | `npm run lint` | Pass | 0 warning |
 | `npm test -- --watchAll=false` | Pass | 7 suites，48 tests |
 | `npm run build` | Pass | React production build compiled successfully |
 | `npx playwright test` | Pass | 3 passed（自动用本机 Edge，打桩 `/api/**`）；默认门禁不包含，见 `-RunE2E` |
-| `scripts/check.ps1 -RunE2E` | Pass | 整条门禁退出码 0（ruff/mypy/pytest/eslint/jest/build/E2E 全绿，2026-11-25 实测 74s）；本机需先设 `PYTEST_ADDOPTS`，见下方环境说明 |
+| `scripts/check.ps1 -RunE2E` | Pass | 整条门禁退出码 0（ruff/mypy/pytest/eslint/jest/build/E2E 全绿，2026-11-25 实测 68s）；本机需设 `PYTEST_BASETEMP`，见下方环境说明 |
 | `docker compose config` | Not run | 本机无 Docker |
 | 真实 Gemini/OpenAI 问答 | Not run | 无可用 Key |
 
@@ -93,18 +93,28 @@ pytest: 72 passed, 2 failed
    - test_conversation_cannot_switch_documents（_document 缺 owner_id）
 ```
 
-环境说明：在本机沙箱/受限权限下，pytest 默认临时目录不可写会导致收集期 ERROR。使用
-`--basetemp=E:/KnowFlowAi/.pytest_tmp` 可正常执行。另外 `E:\KnowFlowAi\.pytest_cache` 写入被拒（WinError 5），
-pytest 会吞掉最终汇总行；加 `-p no:cacheprovider` 或 `--junitxml` 可拿到确定性结果。两者都是环境问题，不是项目缺陷，但换 Agent 或 CI 时会复现。
+环境说明（三个都不是项目缺陷，但会让人误判门禁）：
 
-跑整条门禁时把这两个参数交给环境变量即可，不必改脚本：
+**一、pytest 的临时目录不可用。** 默认路径是 `%TEMP%\pytest-of-LEE`，本机这个目录继承了不可读的 ACL，`os.scandir` 直接 WinError 5，于是每个用 `tmp_path` 的用例在 setup 阶段报错（表现为 `65 passed, 74 errors`，且汇总行常常被吞掉）。脚本已支持直通：
 
 ```powershell
-$env:PYTEST_ADDOPTS = "--basetemp=E:/KnowFlowAi/.pytest_tmp/gate -p no:cacheprovider"
+$env:PYTEST_BASETEMP = "E:/KnowFlowAi/.pytest_tmp/run-$(Get-Date -Format HHmmss)"
 .\scripts\check.ps1 -RunE2E
 ```
 
-`--basetemp` 要用正斜杠或双反斜杠：单反斜杠在这条链路上会被吞掉，生成 `E:KnowFlowAipytest_tmpgate` 这类目录。另外 PowerShell 里执行策略默认禁止运行 `.ps1`，需要 `Set-ExecutionPolicy -Scope Process Bypass` 或 `powershell -ExecutionPolicy Bypass -File`；若把脚本输出 `2>&1` 再管道，Windows PowerShell 会把原生程序的 stderr（如 Browserslist 提示）当成错误记录抛出 `NativeCommandError`，所以直接运行、不要重定向。
+不要把 basetemp 固定成同一个目录：pytest 每次启动都会**清空**它，而本机的批量删除守卫超过 50 项就 `SystemExit(1)`，第二次运行起就会全线报错。所以 `pyproject.toml` 只固定了 `cache_dir`，没有固定 `--basetemp`。想彻底修掉根因需要管理员一次性重置那两个目录：
+
+```powershell
+takeown /f "%LOCALAPPDATA%\Temp\pytest-of-LEE" /r /d y
+icacls "%LOCALAPPDATA%\Temp\pytest-of-LEE" /reset /t /c
+rmdir /s /q "%LOCALAPPDATA%\Temp\pytest-of-LEE"
+```
+
+**二、PowerShell 执行策略禁止运行 .ps1。** 机器级设置，仓里改不了。用 `scripts\check.cmd`（内部 `-ExecutionPolicy Bypass -File`，只影响该进程），或在当前会话 `Set-ExecutionPolicy -Scope Process Bypass`，或改用 `bash scripts/check.sh`。
+
+**三、`2>&1` 会伪造成失败。** Windows PowerShell 5.1 把原生程序的 stderr（Browserslist、punycode 等提示）当错误记录；脚本原先 `$ErrorActionPreference = 'Stop'`，于是 `npm run build` 明明成功也会抛 `NativeCommandError` 中断。现已改为 `Continue` 并用退出码判定，带重定向也能跑通（2026-11-25 实测）。`check.sh` 同理不受影响。
+
+`--basetemp` 要用正斜杠或双反斜杠：单反斜杠在部分调用链上会被吞掉，生成 `E:KnowFlowAipytest_tmpgate` 这类目录。
 
 浏览器冒烟不需要下载 Chromium：`playwright.config.js` 会依次找本机 Edge、Chrome，找不到才退回 Playwright 自带 Chromium（那时才需要 `npx playwright install chromium`）。
 

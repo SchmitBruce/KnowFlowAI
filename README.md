@@ -238,6 +238,7 @@ Supported upload suffixes are `.pdf` and `.docx`. Legacy `.doc` files return `41
 Run the repository quality gate after installing dependencies:
 
 ```powershell
+.\scripts\check.cmd      # use this if PowerShell refuses to run .ps1
 .\scripts\check.ps1
 ```
 
@@ -247,9 +248,20 @@ Linux/macOS:
 bash scripts/check.sh
 ```
 
+`check.cmd` only wraps the same script with `-ExecutionPolicy Bypass` scoped to that one process, which is what a default Windows install needs before it will run any `.ps1`. Both frontends of the gate accept the same options: `-RunE2E` (or `RUN_E2E=1`) adds the browser smoke test, `-SkipFrontend` (or `SKIP_FRONTEND=1`) stops after the backend.
+
 The gate runs Ruff, mypy, pytest, ESLint, React tests, and a production frontend build. Individual commands are available through `backend/requirements-dev.txt` and `frontend/package.json`.
 
-Last recorded run (2026-11-24): Ruff clean, mypy 33 source files clean, pytest 139 passed, ESLint 0 warnings, Jest 7 suites / 48 tests, production build compiled, Playwright 3 browser smoke tests passed (Microsoft Edge).
+If pytest fails at setup with `PermissionError: [WinError 5]` on `%TEMP%\pytest-of-LEE`, that directory is unusable on the machine, not the tests. Point the run at a fresh directory:
+
+```powershell
+$env:PYTEST_BASETEMP = "E:/YourPath/.pytest_tmp/run-$(Get-Date -Format HHmmss)"
+.\scripts\check.cmd -RunE2E
+```
+
+Use forward slashes, and do not reuse one basetemp directory: pytest empties it at the start of every run, so a directory that cannot be deleted fails every run after the first. The gate leaves the location alone unless `PYTEST_BASETEMP` is set.
+
+Last recorded run (2026-11-25): Ruff clean, mypy 33 source files clean, pytest 139 passed, ESLint 0 warnings, Jest 7 suites / 48 tests, production build compiled, Playwright 3 browser smoke tests passed (Microsoft Edge).
 
 Browser smoke test (optional, needs a browser):
 

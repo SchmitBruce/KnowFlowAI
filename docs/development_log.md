@@ -647,3 +647,39 @@ ok 3 [msedge] an expired token during streaming returns the user to the sign-in 
 ```
 
 同一套用例在 `E2E_CHANNEL=chrome` 下为 12.0s，两者无行为差异——用例只依赖 `devices['Desktop Chrome']` 的视口与 UA，Edge 与 Chrome 同为 Chromium 内核。
+
+## 14. 2026-11-25 门禁脚本与环境根因
+
+上一轮把三个环境问题写进了文档，靠"记得加参数"绕过。这一轮把它们当缺陷处理：先定位根因，再决定哪些能在仓库里修、哪些必须交给机器。
+
+### 14.1 三个问题的根因
+
+| 现象 | 根因 | 归属 |
+|---|---|---|
+| `.\scripts\check.ps1` 报 `PSSecurityException / UnauthorizedAccess` | Windows 默认 `ExecutionPolicy = Restricted`，禁止执行任何 `.ps1` | 机器设置 |
+| pytest 大面积 `ERROR at setup`，`65 passed, 74 errors` | 默认临时目录 `%TEMP%\pytest-of-LEE` 继承了不可读 ACL，`os.scandir` 抛 WinError 5；pytest 在每个 `tmp_path` 用例的 setup 阶段失败 | 机器上的坏目录 |
+| `.\check.ps1 2>&1 \| tee log` 跑一半 `NativeCommandError` | PowerShell 5.1 在重定向时把原生程序 stderr 提升为 ErrorRecord，脚本又是 `$ErrorActionPreference = 'Stop'`，于是 `npm run build` 打印 Browserslist 提示就变成了致命错误 | 脚本写法 |
+
+中间还踩了一个自造的坑：为了绕开第 2 条，我一度在 `pyproject.toml` 里写死 `--basetemp=.pytest_tmp/run`。pytest 每次启动都会 `rm_rf` 这个目录，而运行环境注入了 `sitecustomize`，把 `shutil.rmtree` 接到批量删除守卫上，`count=114 > threshold=50` 直接 `SystemExit(1)`，于是所有 `tmp_path` 用例第二次运行起全线报错。**固定 basetemp 是把一次性问题换成长期问题**，已回退。
+
+### 14.2 处理方式
+
+- **可修在仓里的**：`check.ps1` 改 `Continue` + 退出码判定；新增 `check.cmd` 用进程级 `-ExecutionPolicy Bypass` 包装；`check.sh` 补 `RUN_E2E`；`pyproject.toml` 只固定 `cache_dir`。
+- **必须交给调用方的**：`PYTEST_BASETEMP` 直通 `--basetemp`。默认不改，健康的机器不需要知道这个变量；坏掉的机器传一个全新目录即可。不替用户猜路径，也不把某台机器的目录写进配置。
+- **必须交给管理员的**：`%TEMP%\pytest-of-LEE` 的 ACL。文档给出 `takeown` + `icacls /reset` + `rmdir` 三步，需要管理员权限，没有在未授权的情况下动系统目录。
+
+### 14.3 验证
+
+```text
+PYTEST_BASETEMP=.../run-d  check.ps1 -SkipFrontend   -> 139 passed, exit 0
+PYTEST_BASETEMP=.../run-e  check.ps1 -RunE2E 2>&1    -> 139 passed / 48 tests / build ok / 3 e2e, exit 0
+scripts\check.cmd -SkipFrontend                      -> 139 passed, exit 0（未先改执行策略）
+```
+
+第三行是关键：`check.cmd` 在一个没有 `Set-ExecutionPolicy` 的进程里跑通了；第二行带 `2>&1`，正是之前中断门禁的那种调用方式。
+
+### 14.4 残留
+
+- 坏掉的 `%TEMP%\pytest-of-LEE` 与仓库根 `.pytest_cache` 仍在磁盘上，只是不再被使用；要清掉需要管理员权限。
+- 自动化沙箱会覆盖 `tempfile` 的候选路径，所以 `$env:TEMP` 重定向无效（试过，pytest 仍落回原目录）。这类环境必须用 `PYTEST_BASETEMP`。
+- `check.cmd` 依赖命令行 `-ExecutionPolicy Bypass`；如果组策略强制 AllSigned，仍然会被拒，那时只能签名脚本或走 `check.sh`。

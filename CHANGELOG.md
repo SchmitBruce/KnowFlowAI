@@ -64,9 +64,14 @@
 - 2026-11-24: [KF-010] 新增 `backend/tests/test_rate_limit.py`：窗口上限、剩余等待、窗口恢复、按 key 隔离、429 + `Retry-After`。
 - 2026-11-24: [P3-06] 新增 `frontend/playwright.config.js` 与 `frontend/tests/e2e/chat-pipeline.spec.js`：3 例浏览器冒烟，`page.route('**/api/**')` 打桩后端。配置自动探测本机 Edge → Chrome，找不到才用 Playwright 自带 Chromium；`E2E_CHANNEL=msedge|chrome|bundled` 可覆盖。
 - 2026-11-24: [P0-07] `scripts/check.ps1` 新增 `-RunE2E` 开关，默认不跑浏览器测试，避免无浏览器环境下整条门禁失败。
+- 2026-11-25: [tooling] 新增 `scripts/check.cmd`：以 `-ExecutionPolicy Bypass`（仅该进程）调用 `check.ps1`，解决 Windows 默认执行策略下任何 `.ps1` 都跑不起来的问题；开关与 `.ps1` 一致。
 
 ### Changed
 
+- 2026-11-25: [tooling] `scripts/check.ps1` 的 `$ErrorActionPreference` 由 `Stop` 改为 `Continue`，改用退出码判定。原设置在调用方重定向（`.\check.ps1 2>&1 | tee`）时会把原生程序的 stderr（Browserslist、punycode 提示）当作错误记录抛出 `NativeCommandError`，让一次本来成功的构建中断。
+- 2026-11-25: [tooling] `scripts/check.ps1` 与 `check.sh` 支持 `PYTEST_BASETEMP` 直通 `--basetemp`，用于默认临时目录不可用的机器；不设置时保持 pytest 默认行为。
+- 2026-11-25: [tooling] `check.sh` 新增 `RUN_E2E=1`，与 `check.ps1 -RunE2E` 对齐。
+- 2026-11-25: [tooling] `pyproject.toml` 固定 `cache_dir = ".pytest_tmp/cache"`，避开仓库根 `.pytest_cache` 被写保护时的 WinError 5 与汇总行丢失；不固定 `--basetemp`，因为 pytest 每次启动会清空该目录，固定值反而在删除受限的机器上让所有 `tmp_path` 用例报错。
 - 2026-11-24: [P1-06] 前端聊天与上传改用带认证的 Axios 客户端；未登录时只展示认证界面，登录后侧栏显示当前账号并支持退出。
 - 2026-11-24: [P1-06] 收到 401 时清空 Token、聊天状态与当前文档，回到登录界面并提示会话过期。
 - 2026-11-24: [P1-06] `frontend/package.json` 增加 Jest `moduleNameMapper`，把 `axios` 映射到其 CJS 构建；`axios@1.13` 的 ESM 入口在 Jest 27 下无法解析（仅影响测试，不影响浏览器构建）。
