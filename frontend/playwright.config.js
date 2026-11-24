@@ -5,15 +5,53 @@
 // honestly fake - a real browser `fetch` with a `ReadableStream` body, real
 // `DOMParser`-backed Markdown sanitising and real layout. A full-stack run
 // against uvicorn + Chroma stays tracked in docs/known_issues.md (KF-013/KF-015).
+const fs = require('fs');
+
 const { defineConfig, devices } = require('@playwright/test');
 
 const PORT = Number(process.env.E2E_PORT || 3100);
 const BASE_URL = `http://127.0.0.1:${PORT}`;
 
-// `npx playwright install chromium` is the default. On a machine where that
-// download is blocked or unusably slow, `E2E_CHANNEL=chrome` (or `msedge`) runs
-// the same suite on an already installed browser.
-const CHANNEL = process.env.E2E_CHANNEL;
+// Which browser to drive.
+//
+// Preferred order is "whatever this machine already has", because
+// `npx playwright install chromium` downloads ~130 MB from a CDN that may be
+// blocked or unusably slow (it was here: two attempts made no progress past a
+// `__dirlock`). Edge is preinstalled on every Windows 11 machine, so on this
+// platform the suite runs with no download and no configuration at all.
+//
+// `E2E_CHANNEL` still wins when set, so CI can pin a browser; `E2E_CHANNEL=bundled`
+// forces Playwright's own Chromium (what a bare `npx playwright install` provides).
+const SYSTEM_BROWSERS = [
+  {
+    channel: 'msedge',
+    paths: [
+      'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe',
+      'C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe',
+      '/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge',
+      '/opt/microsoft/msedge/msedge',
+    ],
+  },
+  {
+    channel: 'chrome',
+    paths: [
+      'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe',
+      'C:\\Program Files (x86)\\Google\\Chrome\\Application\\chrome.exe',
+      '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
+      '/usr/bin/google-chrome',
+    ],
+  },
+];
+
+function detectChannel() {
+  const requested = process.env.E2E_CHANNEL;
+  if (requested === 'bundled' || requested === 'chromium') return undefined;
+  if (requested) return requested;
+  const found = SYSTEM_BROWSERS.find(({ paths }) => paths.some((file) => fs.existsSync(file)));
+  return found && found.channel;
+}
+
+const CHANNEL = detectChannel();
 const browserUse = CHANNEL
   ? { ...devices['Desktop Chrome'], channel: CHANNEL }
   : { ...devices['Desktop Chrome'] };

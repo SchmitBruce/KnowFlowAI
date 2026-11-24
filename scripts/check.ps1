@@ -1,7 +1,8 @@
 param(
     [switch]$SkipFrontend,
-    # Browser smoke test needs a downloaded Chromium, so it stays opt-in and
-    # outside the default gate (same reason CI does not run it yet).
+    # Browser smoke test stays opt-in: it reuses the system Edge/Chrome when
+    # present, but a CI machine without either needs `playwright install
+    # chromium` first, so it must not fail the default gate.
     [switch]$RunE2E
 )
 
