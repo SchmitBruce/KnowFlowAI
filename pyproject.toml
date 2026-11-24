@@ -21,6 +21,18 @@ known-first-party = ["app"]
 testpaths = ["backend/tests"]
 pythonpath = ["backend"]
 addopts = "-q"
+# Keep the cache inside the workspace. The default `.pytest_cache` at the repo
+# root can end up with an ACL that denies writes (a stale sandboxed or elevated
+# run leaves it behind), and pytest then prints WinError 5 warnings and silently
+# drops the summary line on every run.
+#
+# Deliberately NOT pinning `--basetemp`: pytest wipes that directory at session
+# start, so a pinned path turns into a directory that must be deletable on every
+# run. On a machine where bulk deletes are guarded or the path is read-only, that
+# fails as `SystemExit` inside every `tmp_path` fixture, which looks like 74
+# broken tests rather than one broken environment. The gate scripts pass
+# `--basetemp` through only when PYTEST_BASETEMP is set.
+cache_dir = ".pytest_tmp/cache"
 
 [tool.mypy]
 python_version = "3.11"
