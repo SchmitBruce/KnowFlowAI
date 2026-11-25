@@ -4,7 +4,7 @@
 // without a backend, an API key or a vector store. It covers what jsdom cannot
 // honestly fake - a real browser `fetch` with a `ReadableStream` body, real
 // `DOMParser`-backed Markdown sanitising and real layout. A full-stack run
-// against uvicorn + Chroma stays tracked in docs/known_issues.md (KF-013/KF-015).
+// against uvicorn + Chroma stays tracked in docs/known_issues.md (KF-015/KF-021).
 const fs = require('fs');
 
 const { defineConfig, devices } = require('@playwright/test');

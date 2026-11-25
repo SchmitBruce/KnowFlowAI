@@ -29,10 +29,18 @@ function sseBody(frames) {
  *
  * `streamFrames` lets each test choose the answer it wants to receive, and
  * `streamStatus` lets it fail the stream instead; the rest of the surface
- * returns just enough shape for the UI to render.
+ * returns just enough shape for the UI to render. `indexReads` keeps the
+ * document at `processing` for that many list reads, which is how the async
+ * indexing path (ADR-005) is exercised.
  */
-async function stubApi(page, { streamFrames, streamStatus = 200 }) {
-  const state = { uploaded: false, conversations: [], streamRequests: [] };
+async function stubApi(page, { streamFrames, streamStatus = 200, indexReads = 0 }) {
+  const state = {
+    uploaded: false,
+    documentReads: 0,
+    conversations: [],
+    conversation: null,
+    streamRequests: [],
+  };
 
   await page.route('**/api/**', async (route) => {
     const request = route.request();
@@ -60,17 +68,30 @@ async function stubApi(page, { streamFrames, streamStatus = 200 }) {
     }
 
     if (pathname === '/api/documents' && method === 'GET') {
+      // Indexing is asynchronous (ADR-005): the first reads after an upload can
+      // still see the document processing, which is what the poll loop watches.
+      const reads = state.uploaded ? (state.documentReads += 1) : 0;
+      const status = state.uploaded && reads <= indexReads ? 'processing' : DOCUMENT.status;
+      const document = { ...DOCUMENT, status };
       return json({
-        documents: state.uploaded ? [DOCUMENT] : [],
+        documents: state.uploaded ? [document] : [],
         total: state.uploaded ? 1 : 0,
         page: 1,
-        page_size: 50,
+        page_size: 20,
       });
     }
 
     if (pathname === '/api/documents/upload' && method === 'POST') {
       state.uploaded = true;
-      return json({ message: 'uploaded', document_id: DOCUMENT.id, filename: DOCUMENT.filename });
+      return json(
+        {
+          message: 'Document accepted for indexing',
+          document_id: DOCUMENT.id,
+          filename: DOCUMENT.filename,
+          status: 'processing',
+        },
+        202
+      );
     }
 
     if (pathname === '/api/chat/' && method === 'GET') {
@@ -78,13 +99,45 @@ async function stubApi(page, { streamFrames, streamStatus = 200 }) {
     }
 
     if (pathname === '/api/chat/stream' && method === 'POST') {
+      const body = JSON.parse(request.postData() || '{}');
       state.streamRequests.push({
-        body: JSON.parse(request.postData() || '{}'),
+        body,
         authorization: request.headers().authorization,
       });
       if (streamStatus !== 200) {
         return json({ detail: 'Token has expired' }, streamStatus);
       }
+      const tokens = (streamFrames || [])
+        .filter(([event]) => event === 'token')
+        .map(([, data]) => data.text)
+        .join('');
+      const sources = (streamFrames || []).find(([event]) => event === 'sources');
+      state.conversation = {
+        id: 'conv-1',
+        document_id: DOCUMENT.id,
+        document_name: DOCUMENT.filename,
+        title: 'Leave policy',
+        messages: [
+          { id: 'msg-1', role: 'user', content: body.message, sources: [] },
+          {
+            id: 'msg-2',
+            role: 'assistant',
+            content: tokens,
+            sources: sources ? sources[1].sources : [],
+          },
+        ],
+      };
+      state.conversations = [
+        {
+          id: 'conv-1',
+          document_id: DOCUMENT.id,
+          document_name: DOCUMENT.filename,
+          title: 'Leave policy',
+          message_count: 2,
+          created_at: '2026-11-24T00:00:00Z',
+          updated_at: '2026-11-24T00:00:00Z',
+        },
+      ];
       return route.fulfill({
         status: 200,
         headers: {
@@ -96,13 +149,15 @@ async function stubApi(page, { streamFrames, streamStatus = 200 }) {
     }
 
     if (pathname.startsWith('/api/chat/') && method === 'GET') {
-      return json({
-        id: 'conv-1',
-        document_id: DOCUMENT.id,
-        document_name: DOCUMENT.filename,
-        title: 'Leave policy',
-        messages: [],
-      });
+      return json(
+        state.conversation || {
+          id: 'conv-1',
+          document_id: DOCUMENT.id,
+          document_name: DOCUMENT.filename,
+          title: 'Leave policy',
+          messages: [],
+        }
+      );
     }
 
     return json({ detail: `unhandled ${method} ${pathname}` }, 404);
@@ -135,8 +190,13 @@ async function uploadAndAsk(page, question) {
 }
 
 test.beforeEach(async ({ page }) => {
-  // A clean browser per test: no token, no leftover session.
-  await page.addInitScript(() => window.localStorage.clear());
+  // A clean browser per test: no token, no leftover session. sessionStorage
+  // survives a reload, so the reload test keeps its signed-in session.
+  await page.addInitScript(() => {
+    if (window.sessionStorage.getItem('e2e-cleared')) return;
+    window.localStorage.clear();
+    window.sessionStorage.setItem('e2e-cleared', '1');
+  });
 });
 
 test('register, upload, stream a Markdown answer and show citations', async ({ page }) => {
@@ -226,4 +286,59 @@ test('an expired token during streaming returns the user to the sign-in screen',
 
   await expect(page.getByRole('button', { name: 'Sign in' })).toBeVisible();
   await expect(page.getByRole('status')).toContainText('Your session expired');
+});
+
+test('an upload stays disabled until background indexing finishes', async ({ page }) => {
+  await stubApi(page, { streamFrames: [], indexReads: 1 });
+
+  await page.goto('/');
+  await signUp(page);
+  await page.setInputFiles('#file-upload', {
+    name: DOCUMENT.filename,
+    mimeType: 'application/pdf',
+    buffer: Buffer.from('%PDF-1.4\n%%EOF\n'),
+  });
+
+  const row = page.locator('.sidebar-row', { hasText: DOCUMENT.filename });
+  await expect(row.locator('.row-meta')).toHaveText('Indexing');
+  await expect(page.getByRole('textbox', { name: 'Message' })).toBeDisabled();
+  await expect(page.getByRole('textbox', { name: 'Message' })).toHaveAttribute(
+    'placeholder',
+    'Indexing this document…'
+  );
+
+  // The poll loop flips the row, and the composer comes back with it.
+  await expect(row.locator('.row-meta')).toHaveText('Ready', { timeout: 15_000 });
+  await expect(page.getByRole('textbox', { name: 'Message' })).toBeEnabled();
+});
+
+test('a conversation URL reopens the same thread after a reload', async ({ page }) => {
+  await stubApi(page, {
+    streamFrames: [
+      ['start', { conversation_id: 'conv-1' }],
+      ['token', { text: 'Employees get **20 days**.' }],
+      ['close', { conversation_id: 'conv-1', message_id: 'msg-2', finish_reason: 'complete', token_count: 1 }],
+    ],
+  });
+
+  await page.goto('/');
+  await signUp(page);
+  await uploadAndAsk(page, 'How much annual leave do I get?');
+
+  const answer = page.locator('.message-wrapper.assistant').last();
+  await expect(answer).toContainText('20 days');
+  await expect(page).toHaveURL(/\/chat\/conv-1\?doc=doc-1$/);
+
+  // The dev server (and nginx) must serve index.html for the deep link.
+  await page.reload();
+
+  await expect(page.locator('.message-wrapper.assistant').last()).toContainText('20 days');
+  await expect(page).toHaveURL(/\/chat\/conv-1\?doc=doc-1$/);
+  // Both the document and the conversation row are "current"; scope the check
+  // to the conversations section.
+  await expect(
+    page.locator(
+      'section[aria-labelledby="conversations-heading"] .sidebar-row.is-active .row-title'
+    )
+  ).toHaveText('Leave policy');
 });

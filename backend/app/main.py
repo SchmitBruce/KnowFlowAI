@@ -1,4 +1,6 @@
 import logging
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
@@ -7,12 +9,32 @@ from app.core.config import get_settings
 from app.core.logging import configure_logging
 from app.core.middleware import RequestContextMiddleware
 from app.routers import auth, chat, documents
+from app.services import index_queue
 
 settings = get_settings()
 configure_logging(settings.log_level)
 logger = logging.getLogger(__name__)
 
-app = FastAPI(title=settings.app_name, version=settings.app_version)
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
+    """Reconcile jobs a previous process could not finish (ADR-005).
+
+    The index queue lives in this process, so any row still marked
+    ``processing`` at startup belongs to a run that died. Leaving it there
+    would make the UI poll forever.
+    """
+    try:
+        index_queue.reconcile_interrupted_documents()
+    except Exception:
+        logger.exception("could not reconcile interrupted index jobs")
+    try:
+        yield
+    finally:
+        index_queue.shutdown_index_queue()
+
+
+app = FastAPI(title=settings.app_name, version=settings.app_version, lifespan=lifespan)
 
 app.add_middleware(RequestContextMiddleware)
 app.add_middleware(

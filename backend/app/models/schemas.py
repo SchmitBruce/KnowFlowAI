@@ -131,6 +131,9 @@ class UploadResponse(BaseModel):
     message: str
     document_id: str
     filename: str
+    # Indexing is asynchronous (ADR-005): the caller polls the document until
+    # this flips to "ready" or "failed".
+    status: str = "processing"
 
 
 class DocumentResponse(BaseModel):

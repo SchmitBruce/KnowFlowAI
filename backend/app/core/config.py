@@ -68,6 +68,9 @@ class Settings(BaseSettings):
     chunk_size: int = Field(default=1000, gt=0)
     chunk_overlap: int = Field(default=200, ge=0)
     max_upload_size_mb: int = Field(default=50, gt=0)
+    # Concurrent index jobs per process (ADR-005). Keep it small: parsing a PDF
+    # holds the GIL in bursts, and the embedding provider rate-limits anyway.
+    index_workers: int = Field(default=2, ge=1, le=8)
 
     retrieval_distance_threshold: float = Field(default=1.5, gt=0)
     default_search_results: int = Field(default=8, gt=0)

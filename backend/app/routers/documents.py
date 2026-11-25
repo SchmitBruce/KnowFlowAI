@@ -12,13 +12,17 @@ from app.db.database import get_db
 from app.db.models import Document, User
 from app.models.schemas import DocumentListResponse, DocumentResponse, UploadResponse
 from app.parsers.base import (
-    CorruptDocumentError,
-    EmptyDocumentError,
+    DocumentParseError,
     LegacyFormatError,
     UnsupportedDocumentError,
 )
 from app.parsers.registry import get_parser_registry
-from app.services.document_service import DocumentNotFoundError, DocumentService
+from app.services import index_queue
+from app.services.document_service import (
+    DocumentBusyError,
+    DocumentNotFoundError,
+    DocumentService,
+)
 
 router = APIRouter()
 logger = logging.getLogger(__name__)
@@ -28,6 +32,7 @@ UPLOAD_ERROR_DETAIL = "Unable to process the uploaded document."
 REINDEX_ERROR_DETAIL = "Unable to reindex the document."
 DOCUMENT_NOT_FOUND_DETAIL = "Document not found."
 MIME_CONTENT_MISMATCH_DETAIL = "The declared file type does not match the file content."
+QUEUE_UNAVAILABLE_DETAIL = "Indexing is unavailable; the server is shutting down."
 ALLOWED_CONTENT_TYPES = {
     ".pdf": frozenset({"application/pdf", "application/x-pdf"}),
     ".docx": frozenset({
@@ -106,13 +111,30 @@ def _to_response(document: Document) -> DocumentResponse:
     return DocumentResponse.model_validate(document.to_dict())
 
 
-@router.post("/upload", response_model=UploadResponse)
+def _enqueue_index(document_id: str, service: DocumentService, document: Document) -> None:
+    """Hand the document to the index queue, keeping the row truthful.
+
+    In tests the queue is drained inline, so parse failures surface here. The
+    row is already marked ``failed`` by ``DocumentService.index_document``; the
+    upload still answers 202 because production would only learn about it
+    through the status endpoint (ADR-005).
+    """
+    try:
+        index_queue.submit_index_job(document_id)
+    except DocumentParseError:
+        return
+    except RuntimeError:
+        service.mark_failed(document, QUEUE_UNAVAILABLE_DETAIL)
+        raise HTTPException(status_code=503, detail=QUEUE_UNAVAILABLE_DETAIL) from None
+
+
+@router.post("/upload", response_model=UploadResponse, status_code=202)
 def upload_document(
     file: UploadFile = File(...),
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ) -> UploadResponse:
-    """Validate, persist, and index one uploaded document."""
+    """Validate, persist, and queue one uploaded document for indexing."""
     settings: Settings = get_settings()
     enforce_rate_limit(
         f"upload:{current_user.id}",
@@ -143,29 +165,25 @@ def upload_document(
         )
         document.file_size_bytes = file_size_bytes
         db.commit()
-        service.index_document(document)
     except HTTPException as exc:
         _remove_failed_upload(upload_path)
         service.mark_failed(document, str(exc.detail))
         raise
-    except CorruptDocumentError as exc:
-        _remove_failed_upload(upload_path)
-        raise HTTPException(status_code=422, detail=str(exc)) from None
-    except EmptyDocumentError as exc:
-        _remove_failed_upload(upload_path)
-        raise HTTPException(status_code=400, detail=str(exc)) from None
     except Exception:
         _remove_failed_upload(upload_path)
         logger.exception(
-            "document processing failed",
+            "storing the upload failed",
             extra={"upload_filename": safe_filename, "document_id": document.id},
         )
         raise HTTPException(status_code=500, detail=UPLOAD_ERROR_DETAIL) from None
 
+    _enqueue_index(document.id, service, document)
+    db.refresh(document)
     return UploadResponse(
-        message="Document uploaded and processed successfully",
+        message="Document accepted for indexing",
         document_id=document.id,
         filename=safe_filename,
+        status=document.status,
     )
 
 
@@ -232,27 +250,32 @@ def delete_document(
     return Response(status_code=204)
 
 
-@router.post("/{document_id}/reindex", response_model=DocumentResponse)
+@router.post("/{document_id}/reindex", response_model=DocumentResponse, status_code=202)
 def reindex_document(
     document_id: str,
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ) -> DocumentResponse:
+    """Queue a rebuild of one document's chunks."""
     service = DocumentService(db)
     try:
-        document = service.reindex_document(document_id, owner_id=current_user.id)
+        document = service.begin_reindex(document_id, owner_id=current_user.id)
     except DocumentNotFoundError:
         raise HTTPException(status_code=404, detail=DOCUMENT_NOT_FOUND_DETAIL) from None
+    except DocumentBusyError:
+        raise HTTPException(
+            status_code=409,
+            detail="This document is already being indexed.",
+        ) from None
     except FileNotFoundError:
         raise HTTPException(
             status_code=409,
             detail="Original file is missing; upload the document again.",
         ) from None
-    except CorruptDocumentError as exc:
-        raise HTTPException(status_code=422, detail=str(exc)) from None
-    except EmptyDocumentError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from None
     except Exception:
         logger.exception("document reindex failed", extra={"document_id": document_id})
         raise HTTPException(status_code=500, detail=REINDEX_ERROR_DETAIL) from None
+
+    _enqueue_index(document.id, service, document)
+    db.refresh(document)
     return _to_response(document)

@@ -11,12 +11,13 @@ from app.core.config import Settings
 from app.core.dependencies import get_current_user
 from app.core.rate_limit import rate_limiter
 from app.db.database import Database, get_db
-from app.db.models import User
+from app.db.models import Document, User
 from app.main import app
 from app.parsers.base import CorruptDocumentError
 from app.routers import documents
-from app.services import document_service
+from app.services import document_service, index_queue
 from app.services.document_processor import IndexResult
+from app.services.document_service import DocumentService
 
 
 class FakeProcessor:
@@ -82,6 +83,18 @@ def api(
     def override_get_db() -> Iterator[object]:
         yield session
 
+    # Indexing is queued in production (ADR-005). Draining it inline keeps the
+    # request/response assertions deterministic without spinning a real pool.
+    # DocumentService resolves the processor through the module attribute, so a
+    # test that swaps it after start-up is honoured here too.
+    def run_inline(document_id: str) -> bool:
+        document = session.get(Document, document_id)
+        assert document is not None
+        DocumentService(session).index_document(document)
+        return True
+
+    monkeypatch.setattr(index_queue, "submit_index_job", run_inline)
+
     app.dependency_overrides[get_db] = override_get_db
     app.dependency_overrides[get_current_user] = lambda: user
     client = TestClient(app)
@@ -98,7 +111,7 @@ def _upload(client: TestClient, name: str = "policy.pdf") -> dict[str, object]:
         "/api/documents/upload",
         files={"file": (name, b"%PDF-1.7 fake body", "application/pdf")},
     )
-    assert response.status_code == 200, response.text
+    assert response.status_code == 202, response.text
     return response.json()
 
 
@@ -273,11 +286,16 @@ def test_upload_marks_record_failed_when_the_file_is_corrupt(api, monkeypatch) -
         files={"file": ("broken.pdf", b"%PDF-1.7 broken", "application/pdf")},
     )
 
-    assert response.status_code == 422
+    # A parse failure is only knowable after indexing, so it no longer fails the
+    # upload request; it lands on the row the sidebar already renders (ADR-005).
+    assert response.status_code == 202
+    assert response.json()["status"] == "failed"
     records = client.get("/api/documents").json()["documents"]
     assert records[0]["status"] == "failed"
     assert "could not be parsed" in (records[0]["error_message"] or "")
-    assert list(upload_dir.iterdir()) == []
+    # The stored file is kept on purpose so the user can delete or re-upload it;
+    # it is behind auth, size caps and the upload rate limit.
+    assert len(list(upload_dir.iterdir())) == 1
 
 
 def test_delete_removes_chunks_file_and_record(api) -> None:
@@ -301,7 +319,7 @@ def test_reindex_rebuilds_chunks_for_the_same_document(api) -> None:
 
     response = client.post(f"/api/documents/{document_id}/reindex")
 
-    assert response.status_code == 200
+    assert response.status_code == 202
     assert response.json()["status"] == "ready"
     assert processor.deleted == [document_id]
     assert [entry[2] for entry in processor.indexed] == [document_id, document_id]
@@ -319,6 +337,55 @@ def test_reindex_reports_missing_file(api) -> None:
     record = client.get(f"/api/documents/{document_id}").json()
     assert record["status"] == "failed"
     assert "missing" in (record["error_message"] or "")
+
+
+def test_upload_answers_before_indexing_runs(api, monkeypatch) -> None:
+    client, processor, _, _ = api
+    queued: list[str] = []
+
+    def queue_only(document_id: str) -> bool:
+        queued.append(document_id)
+        return True
+
+    monkeypatch.setattr(index_queue, "submit_index_job", queue_only)
+
+    payload = _upload(client)
+
+    assert payload["status"] == "processing"
+    assert queued == [payload["document_id"]]
+    assert processor.indexed == []
+    detail = client.get(f"/api/documents/{payload['document_id']}").json()
+    assert detail["status"] == "processing"
+
+
+def test_reindex_is_rejected_while_indexing(api, monkeypatch) -> None:
+    client, _, _, _ = api
+    monkeypatch.setattr(index_queue, "submit_index_job", lambda document_id: True)
+    document_id = _upload(client)["document_id"]
+
+    response = client.post(f"/api/documents/{document_id}/reindex")
+
+    assert response.status_code == 409
+    assert "already being indexed" in response.json()["detail"]
+
+
+def test_upload_reports_503_when_the_queue_is_shut_down(api, monkeypatch) -> None:
+    client, _, _, _ = api
+
+    def refuse(document_id: str) -> bool:
+        raise RuntimeError("The index queue is shut down.")
+
+    monkeypatch.setattr(index_queue, "submit_index_job", refuse)
+
+    response = client.post(
+        "/api/documents/upload",
+        files={"file": ("policy.pdf", b"%PDF-1.7 body", "application/pdf")},
+    )
+
+    assert response.status_code == 503
+    record = client.get("/api/documents").json()["documents"][0]
+    assert record["status"] == "failed"
+    assert "unavailable" in (record["error_message"] or "").lower()
 
 
 def test_unknown_document_returns_404(api) -> None:

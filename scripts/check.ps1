@@ -37,7 +37,11 @@ try {
     #
     # Pass PYTEST_BASETEMP to point the run at a fresh directory instead. Nothing
     # is set by default, so a healthy machine keeps pytest's normal layout.
-    $PytestArgs = @("-m", "pytest")
+    # Coverage matches the CI job, so a local pass means a green pipeline.
+    $PytestArgs = @(
+        "-m", "pytest",
+        "--cov=app", "--cov-report=term-missing", "--cov-fail-under=85"
+    )
     if ($env:PYTEST_BASETEMP) {
         $PytestArgs += "--basetemp=$($env:PYTEST_BASETEMP)"
     }

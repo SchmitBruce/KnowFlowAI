@@ -28,7 +28,10 @@ PYTEST_ARGS=()
 if [[ -n "${PYTEST_BASETEMP:-}" ]]; then
   PYTEST_ARGS+=("--basetemp=$PYTEST_BASETEMP")
 fi
-"$PYTHON_BIN" -m pytest ${PYTEST_ARGS[@]+"${PYTEST_ARGS[@]}"}
+# Coverage matches the CI job, so a local pass means a green pipeline.
+"$PYTHON_BIN" -m pytest \
+  --cov=app --cov-report=term-missing --cov-fail-under=85 \
+  ${PYTEST_ARGS[@]+"${PYTEST_ARGS[@]}"}
 
 if [[ "${SKIP_FRONTEND:-0}" != "1" ]]; then
   cd "$ROOT_DIR/frontend"

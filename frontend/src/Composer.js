@@ -1,6 +1,6 @@
 import React, { useEffect, useRef } from 'react';
 
-function Composer({ value, onChange, onSend, onCancel, streaming, disabled }) {
+function Composer({ value, onChange, onSend, onCancel, streaming, disabled, placeholder }) {
   const textareaRef = useRef(null);
 
   useEffect(() => {
@@ -25,7 +25,7 @@ function Composer({ value, onChange, onSend, onCancel, streaming, disabled }) {
           value={value}
           onChange={(event) => onChange(event.target.value)}
           onKeyDown={handleKeyDown}
-          placeholder="Message Document Chatbot..."
+          placeholder={placeholder || 'Message Document Chatbot...'}
           aria-label="Message"
           rows="1"
           disabled={disabled}

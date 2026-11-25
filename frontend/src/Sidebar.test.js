@@ -41,9 +41,11 @@ function setup(overrides = {}) {
     onSelectDocument: jest.fn(),
     onDeleteDocument: jest.fn(),
     onReindexDocument: jest.fn(),
+    onLoadMoreDocuments: jest.fn(),
     onSelectConversation: jest.fn(),
     onRenameConversation: jest.fn(),
     onDeleteConversation: jest.fn(),
+    onLoadMoreConversations: jest.fn(),
     onSignOut: jest.fn(),
     ...overrides,
   };
@@ -150,5 +152,40 @@ describe('Sidebar conversations', () => {
 
     expect(screen.getByRole('button', { name: /new chat/i })).toBeDisabled();
     expect(screen.getByRole('button', { name: 'Delete policy.pdf' })).toBeDisabled();
+  });
+});
+
+describe('Sidebar pagination', () => {
+  it('hides the load-more buttons when everything is loaded', () => {
+    setup();
+
+    expect(
+      screen.queryByRole('button', { name: 'Load more documents' })
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole('button', { name: 'Load more conversations' })
+    ).not.toBeInTheDocument();
+  });
+
+  it('asks for the next page of both lists', async () => {
+    const { props } = setup({ hasMoreDocuments: true, hasMoreConversations: true });
+
+    await userEvent.click(screen.getByRole('button', { name: 'Load more documents' }));
+    await userEvent.click(screen.getByRole('button', { name: 'Load more conversations' }));
+
+    expect(props.onLoadMoreDocuments).toHaveBeenCalledTimes(1);
+    expect(props.onLoadMoreConversations).toHaveBeenCalledTimes(1);
+  });
+
+  it('disables the button while its page is loading', () => {
+    setup({ hasMoreDocuments: true, loadingMore: 'documents' });
+
+    expect(screen.getByRole('button', { name: 'Loading…' })).toBeDisabled();
+  });
+
+  it('shows why a document failed to index', () => {
+    setup();
+
+    expect(screen.getByText('No extractable text')).toBeInTheDocument();
   });
 });

@@ -23,8 +23,15 @@ function DocumentRow({
         aria-current={active ? 'true' : undefined}
       >
         <span className={`status-dot status-${document.status}`} aria-hidden="true" />
-        <span className="row-title" title={document.filename}>
-          {document.filename}
+        <span className="row-text">
+          <span className="row-title" title={document.filename}>
+            {document.filename}
+          </span>
+          {document.status === 'failed' && document.error_message ? (
+            <span className="row-subtitle" title={document.error_message}>
+              {document.error_message}
+            </span>
+          ) : null}
         </span>
         <span className="row-meta" title={document.error_message || undefined}>
           {STATUS_LABELS[document.status] || document.status}
@@ -138,6 +145,14 @@ function ConversationRow({
   );
 }
 
+function LoadMoreButton({ label, loading, onClick }) {
+  return (
+    <button type="button" className="load-more-btn" onClick={onClick} disabled={loading}>
+      {loading ? 'Loading…' : label}
+    </button>
+  );
+}
+
 function Sidebar({
   session,
   documents,
@@ -147,14 +162,19 @@ function Sidebar({
   uploading,
   busyDocumentId,
   busy,
+  hasMoreDocuments,
+  hasMoreConversations,
+  loadingMore,
   onNewChat,
   onUpload,
   onSelectDocument,
   onDeleteDocument,
   onReindexDocument,
+  onLoadMoreDocuments,
   onSelectConversation,
   onRenameConversation,
   onDeleteConversation,
+  onLoadMoreConversations,
   onSignOut,
   fileInputRef,
 }) {
@@ -211,19 +231,28 @@ function Sidebar({
           {documents.length === 0 ? (
             <p className="sidebar-empty">No documents yet.</p>
           ) : (
-            <ul className="sidebar-list">
-              {documents.map((document) => (
-                <DocumentRow
-                  key={document.id}
-                  document={document}
-                  active={document.id === activeDocumentId}
-                  busy={busyDocumentId === document.id || busy}
-                  onSelect={onSelectDocument}
-                  onDelete={onDeleteDocument}
-                  onReindex={onReindexDocument}
+            <>
+              <ul className="sidebar-list">
+                {documents.map((document) => (
+                  <DocumentRow
+                    key={document.id}
+                    document={document}
+                    active={document.id === activeDocumentId}
+                    busy={busyDocumentId === document.id || busy}
+                    onSelect={onSelectDocument}
+                    onDelete={onDeleteDocument}
+                    onReindex={onReindexDocument}
+                  />
+                ))}
+              </ul>
+              {hasMoreDocuments ? (
+                <LoadMoreButton
+                  label="Load more documents"
+                  loading={loadingMore === 'documents'}
+                  onClick={onLoadMoreDocuments}
                 />
-              ))}
-            </ul>
+              ) : null}
+            </>
           )}
         </section>
 
@@ -234,26 +263,35 @@ function Sidebar({
           {conversations.length === 0 ? (
             <p className="sidebar-empty">No conversations yet.</p>
           ) : (
-            <ul className="sidebar-list">
-              {conversations.map((conversation) => (
-                <ConversationRow
-                  key={conversation.id}
-                  conversation={conversation}
-                  active={conversation.id === activeConversationId}
-                  renaming={conversation.id === renamingId}
-                  draft={draft}
-                  onDraftChange={setDraft}
-                  onStartRename={startRename}
-                  onCommitRename={commitRename}
-                  onCancelRename={() => {
-                    setRenamingId(null);
-                    setDraft('');
-                  }}
-                  onSelect={onSelectConversation}
-                  onDelete={onDeleteConversation}
+            <>
+              <ul className="sidebar-list">
+                {conversations.map((conversation) => (
+                  <ConversationRow
+                    key={conversation.id}
+                    conversation={conversation}
+                    active={conversation.id === activeConversationId}
+                    renaming={conversation.id === renamingId}
+                    draft={draft}
+                    onDraftChange={setDraft}
+                    onStartRename={startRename}
+                    onCommitRename={commitRename}
+                    onCancelRename={() => {
+                      setRenamingId(null);
+                      setDraft('');
+                    }}
+                    onSelect={onSelectConversation}
+                    onDelete={onDeleteConversation}
+                  />
+                ))}
+              </ul>
+              {hasMoreConversations ? (
+                <LoadMoreButton
+                  label="Load more conversations"
+                  loading={loadingMore === 'conversations'}
+                  onClick={onLoadMoreConversations}
                 />
-              ))}
-            </ul>
+              ) : null}
+            </>
           )}
         </section>
       </div>

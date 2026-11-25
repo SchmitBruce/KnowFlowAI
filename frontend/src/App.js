@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import './App.css';
 import AuthPanel from './AuthPanel';
 import Composer from './Composer';
@@ -16,27 +16,82 @@ import {
   renameConversation,
   uploadDocument,
 } from './data';
+import { buildChatUrl, pushLocation, readLocation, replaceLocation } from './routing';
 
 const ALLOWED_EXTENSIONS = ['.pdf', '.docx'];
+const DOCUMENT_PAGE_SIZE = 20;
+const CONVERSATION_PAGE_SIZE = 30;
+// Indexing is asynchronous (ADR-005). Poll only while a document is processing,
+// and give up after ~3 minutes so a stuck row cannot hammer the API forever.
+const INDEX_POLL_INTERVAL_MS = 1500;
+const INDEX_POLL_MAX_ATTEMPTS = 120;
+
+function toMessage(message) {
+  return {
+    key: message.id,
+    role: message.role,
+    content: message.content,
+    sources: message.sources || [],
+    status: 'done',
+  };
+}
 
 function App() {
   const [session, setSession] = useState(loadSession);
   const [authNotice, setAuthNotice] = useState('');
   const [documents, setDocuments] = useState([]);
+  const [documentTotal, setDocumentTotal] = useState(0);
   const [conversations, setConversations] = useState([]);
-  const [activeDocumentId, setActiveDocumentId] = useState(null);
-  const [activeConversationId, setActiveConversationId] = useState(null);
+  const [conversationTotal, setConversationTotal] = useState(0);
+  // The URL is the source of truth for the open thread, so a refresh, a
+  // bookmark or a shared link restores the same conversation (KF-018).
+  const [activeDocumentId, setActiveDocumentId] = useState(
+    () => readLocation().documentId
+  );
+  const [activeConversationId, setActiveConversationId] = useState(
+    () => readLocation().conversationId
+  );
   const [messages, setMessages] = useState([]);
   const [input, setInput] = useState('');
   const [streaming, setStreaming] = useState(false);
   const [uploading, setUploading] = useState(false);
   const [busyDocumentId, setBusyDocumentId] = useState(null);
   const [loadingConversation, setLoadingConversation] = useState(false);
+  const [loadingMore, setLoadingMore] = useState(null);
+  const [indexPollAttempts, setIndexPollAttempts] = useState(0);
   const [error, setError] = useState(null);
 
   const abortRef = useRef(null);
   const endRef = useRef(null);
   const uploadInputRef = useRef(null);
+  const documentsRef = useRef(documents);
+  const conversationsRef = useRef(conversations);
+  // Read once: after the first load the URL follows state, not the other way.
+  const restoreTargetRef = useRef(readLocation());
+
+  useEffect(() => {
+    documentsRef.current = documents;
+  }, [documents]);
+
+  useEffect(() => {
+    conversationsRef.current = conversations;
+  }, [conversations]);
+
+  const applyDocuments = useCallback((page) => {
+    setDocuments(page.documents || []);
+    setDocumentTotal(page.total || 0);
+  }, []);
+
+  const applyConversations = useCallback((page) => {
+    setConversations(page.conversations || []);
+    setConversationTotal(page.total || 0);
+  }, []);
+
+  const applyConversation = useCallback((conversation) => {
+    setActiveConversationId(conversation.id);
+    setActiveDocumentId(conversation.document_id || null);
+    setMessages((conversation.messages || []).map(toMessage));
+  }, []);
 
   useEffect(
     () =>
@@ -52,6 +107,7 @@ function App() {
         setActiveConversationId(null);
         setActiveDocumentId(null);
         setError(null);
+        replaceLocation('/');
         setAuthNotice(reason === 'expired' ? 'Your session expired. Sign in again.' : '');
       }),
     []
@@ -64,12 +120,30 @@ function App() {
     (async () => {
       try {
         const [documentPage, conversationPage] = await Promise.all([
-          listDocuments(),
-          listConversations(),
+          listDocuments({ pageSize: DOCUMENT_PAGE_SIZE }),
+          listConversations({ limit: CONVERSATION_PAGE_SIZE }),
         ]);
         if (cancelled) return;
-        setDocuments(documentPage.documents || []);
-        setConversations(conversationPage.conversations || []);
+        applyDocuments(documentPage);
+        applyConversations(conversationPage);
+
+        const target = restoreTargetRef.current;
+        restoreTargetRef.current = null;
+        if (!target.conversationId) return;
+        try {
+          const conversation = await getConversation(target.conversationId);
+          if (!cancelled) applyConversation(conversation);
+        } catch (openError) {
+          if (cancelled) return;
+          if (openError && openError.response && openError.response.status === 404) {
+            setActiveConversationId(null);
+            setMessages([]);
+            setError({ message: 'That conversation is no longer available.' });
+            replaceLocation(buildChatUrl({ documentId: target.documentId }));
+          } else if (getAccessToken()) {
+            setError({ message: apiErrorMessage(openError) });
+          }
+        }
       } catch (loadError) {
         if (!cancelled && getAccessToken()) {
           setError({ message: apiErrorMessage(loadError) });
@@ -80,7 +154,17 @@ function App() {
     return () => {
       cancelled = true;
     };
-  }, [session]);
+  }, [session, applyDocuments, applyConversations, applyConversation]);
+
+  // Keep the address bar in step with the open thread. `replaceState` keeps the
+  // history readable: only explicit navigation (opening a conversation or New
+  // Chat) adds an entry.
+  useEffect(() => {
+    if (!session) return;
+    replaceLocation(
+      buildChatUrl({ conversationId: activeConversationId, documentId: activeDocumentId })
+    );
+  }, [session, activeConversationId, activeDocumentId]);
 
   useEffect(() => {
     const node = endRef.current;
@@ -103,15 +187,22 @@ function App() {
     );
   };
 
-  const refreshDocuments = async () => {
-    const page = await listDocuments();
-    setDocuments(page.documents || []);
-  };
+  const documentPageSize = useCallback(
+    () => Math.min(100, Math.max(DOCUMENT_PAGE_SIZE, documentsRef.current.length)),
+    []
+  );
 
-  const refreshConversations = async () => {
-    const page = await listConversations();
-    setConversations(page.conversations || []);
-  };
+  const refreshDocuments = useCallback(async () => {
+    applyDocuments(await listDocuments({ pageSize: documentPageSize() }));
+  }, [applyDocuments, documentPageSize]);
+
+  const refreshConversations = useCallback(async () => {
+    applyConversations(
+      await listConversations({
+        limit: Math.max(CONVERSATION_PAGE_SIZE, conversationsRef.current.length),
+      })
+    );
+  }, [applyConversations]);
 
   const send = async (rawText) => {
     const question = rawText.trim();
@@ -213,6 +304,7 @@ function App() {
     setMessages([]);
     setActiveConversationId(null);
     setError(null);
+    pushLocation(buildChatUrl({ documentId: activeDocumentId }));
   };
 
   const selectDocument = (documentId) => {
@@ -224,6 +316,55 @@ function App() {
     setMessages([]);
     setError(null);
   };
+
+  const openConversation = useCallback(
+    async (conversationId, { push = false } = {}) => {
+      if (streaming || loadingConversation) return;
+      setLoadingConversation(true);
+      setError(null);
+      try {
+        const conversation = await getConversation(conversationId);
+        applyConversation(conversation);
+        if (push) {
+          pushLocation(
+            buildChatUrl({
+              conversationId: conversation.id,
+              documentId: conversation.document_id || null,
+            })
+          );
+        }
+      } catch (openError) {
+        if (!getAccessToken()) return;
+        if (openError && openError.response && openError.response.status === 404) {
+          setActiveConversationId(null);
+          setMessages([]);
+          setError({ message: 'That conversation is no longer available.' });
+        } else {
+          setError({ message: apiErrorMessage(openError) });
+        }
+      } finally {
+        setLoadingConversation(false);
+      }
+    },
+    [streaming, loadingConversation, applyConversation]
+  );
+
+  // Back/forward must reopen whatever the URL points at.
+  useEffect(() => {
+    if (!session) return undefined;
+    const handlePopState = () => {
+      const { conversationId, documentId } = readLocation();
+      setActiveDocumentId(documentId);
+      if (!conversationId) {
+        setActiveConversationId(null);
+        setMessages([]);
+        return;
+      }
+      if (conversationId !== activeConversationId) openConversation(conversationId);
+    };
+    window.addEventListener('popstate', handlePopState);
+    return () => window.removeEventListener('popstate', handlePopState);
+  }, [session, activeConversationId, openConversation]);
 
   const handleUpload = async (file) => {
     if (!file) return;
@@ -242,6 +383,7 @@ function App() {
       setActiveDocumentId(created.document_id);
       setActiveConversationId(null);
       setMessages([]);
+      setIndexPollAttempts(0);
     } catch (uploadError) {
       if (getAccessToken()) {
         setError({
@@ -254,6 +396,38 @@ function App() {
       setUploading(false);
     }
   };
+
+  // Uploads return 202 and index in the background, so watch the processing
+  // rows until they settle instead of pretending the document is ready.
+  const processingIds = documents
+    .filter((document) => document.status === 'processing')
+    .map((document) => document.id)
+    .sort()
+    .join(',');
+
+  useEffect(() => {
+    if (!processingIds) setIndexPollAttempts(0);
+  }, [processingIds]);
+
+  useEffect(() => {
+    if (!session || !processingIds || indexPollAttempts >= INDEX_POLL_MAX_ATTEMPTS) {
+      return undefined;
+    }
+    let cancelled = false;
+    const timer = setTimeout(async () => {
+      try {
+        const page = await listDocuments({ pageSize: documentPageSize() });
+        if (!cancelled) applyDocuments(page);
+      } catch (pollError) {
+        // A failed poll leaves the row as it is; the reindex button remains.
+      }
+      if (!cancelled) setIndexPollAttempts((attempts) => attempts + 1);
+    }, INDEX_POLL_INTERVAL_MS);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [session, processingIds, indexPollAttempts, applyDocuments, documentPageSize]);
 
   const handleDeleteDocument = async (document) => {
     if (!window.confirm(`Delete "${document.filename}"? This cannot be undone.`)) return;
@@ -278,6 +452,7 @@ function App() {
   const handleReindexDocument = async (documentId) => {
     setBusyDocumentId(documentId);
     setError(null);
+    setIndexPollAttempts(0);
     try {
       await reindexDocument(documentId);
       await refreshDocuments();
@@ -285,30 +460,6 @@ function App() {
       if (getAccessToken()) setError({ message: apiErrorMessage(reindexError) });
     } finally {
       setBusyDocumentId(null);
-    }
-  };
-
-  const selectConversation = async (conversationId) => {
-    if (streaming || loadingConversation) return;
-    setLoadingConversation(true);
-    setError(null);
-    try {
-      const conversation = await getConversation(conversationId);
-      setActiveConversationId(conversation.id);
-      setActiveDocumentId(conversation.document_id || null);
-      setMessages(
-        (conversation.messages || []).map((message) => ({
-          key: message.id,
-          role: message.role,
-          content: message.content,
-          sources: message.sources || [],
-          status: 'done',
-        }))
-      );
-    } catch (loadError) {
-      if (getAccessToken()) setError({ message: apiErrorMessage(loadError) });
-    } finally {
-      setLoadingConversation(false);
     }
   };
 
@@ -336,11 +487,56 @@ function App() {
     }
   };
 
+  const loadMoreDocuments = async () => {
+    setLoadingMore('documents');
+    try {
+      const page = await listDocuments({
+        page: Math.floor(documentsRef.current.length / DOCUMENT_PAGE_SIZE) + 1,
+        pageSize: DOCUMENT_PAGE_SIZE,
+      });
+      setDocuments((previous) => {
+        const seen = new Set(previous.map((document) => document.id));
+        return [...previous, ...(page.documents || []).filter((item) => !seen.has(item.id))];
+      });
+      setDocumentTotal(page.total || 0);
+    } catch (loadError) {
+      if (getAccessToken()) setError({ message: apiErrorMessage(loadError) });
+    } finally {
+      setLoadingMore(null);
+    }
+  };
+
+  const loadMoreConversations = async () => {
+    setLoadingMore('conversations');
+    try {
+      const page = await listConversations({
+        limit: CONVERSATION_PAGE_SIZE,
+        offset: conversationsRef.current.length,
+      });
+      setConversations((previous) => {
+        const seen = new Set(previous.map((conversation) => conversation.id));
+        return [
+          ...previous,
+          ...(page.conversations || []).filter((item) => !seen.has(item.id)),
+        ];
+      });
+      setConversationTotal(page.total || 0);
+    } catch (loadError) {
+      if (getAccessToken()) setError({ message: apiErrorMessage(loadError) });
+    } finally {
+      setLoadingMore(null);
+    }
+  };
+
   if (!session) {
     return <AuthPanel notice={authNotice} onAuthenticated={() => setAuthNotice('')} />;
   }
 
   const busy = streaming || loadingConversation;
+  const activeDocument = documents.find((document) => document.id === activeDocumentId);
+  const activeDocumentIndexing = Boolean(
+    activeDocument && activeDocument.status === 'processing'
+  );
 
   return (
     <div className="app">
@@ -353,15 +549,22 @@ function App() {
         uploading={uploading}
         busyDocumentId={busyDocumentId}
         busy={busy}
+        hasMoreDocuments={documents.length < documentTotal}
+        hasMoreConversations={conversations.length < conversationTotal}
+        loadingMore={loadingMore}
         fileInputRef={uploadInputRef}
         onNewChat={startNewChat}
         onUpload={handleUpload}
         onSelectDocument={selectDocument}
         onDeleteDocument={handleDeleteDocument}
         onReindexDocument={handleReindexDocument}
-        onSelectConversation={selectConversation}
+        onLoadMoreDocuments={loadMoreDocuments}
+        onSelectConversation={(conversationId) =>
+          openConversation(conversationId, { push: true })
+        }
         onRenameConversation={handleRenameConversation}
         onDeleteConversation={handleDeleteConversation}
+        onLoadMoreConversations={loadMoreConversations}
         onSignOut={signOut}
       />
 
@@ -393,7 +596,12 @@ function App() {
           onSend={() => send(input)}
           onCancel={cancel}
           streaming={streaming}
-          disabled={loadingConversation}
+          disabled={loadingConversation || activeDocumentIndexing}
+          placeholder={
+            activeDocumentIndexing
+              ? 'Indexing this document…'
+              : 'Message Document Chatbot...'
+          }
         />
       </div>
     </div>

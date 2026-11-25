@@ -31,6 +31,14 @@ class DocumentNotFoundError(LookupError):
         self.document_id = document_id
 
 
+class DocumentBusyError(RuntimeError):
+    """Raised when a second index job is requested for one document."""
+
+    def __init__(self, document_id: str) -> None:
+        super().__init__(f"Document '{document_id}' is already being indexed.")
+        self.document_id = document_id
+
+
 class DocumentService:
     """Create, index, list and delete registry entries."""
 
@@ -141,8 +149,16 @@ class DocumentService:
         self.session.delete(document)
         self.session.commit()
 
-    def reindex_document(self, document_id: str, *, owner_id: str) -> Document:
+    def begin_reindex(self, document_id: str, *, owner_id: str) -> Document:
+        """Clear chunks and mark the row ``processing`` for a queued reindex.
+
+        The actual indexing happens on the queue (ADR-005); this only does the
+        part that must be atomic with the user's request.
+        """
         document = self.get_document(document_id, owner_id=owner_id)
+        if document.status == "processing":
+            raise DocumentBusyError(document_id)
+
         file_path = Path(document.file_path)
         if not file_path.is_file():
             self.mark_failed(
@@ -152,4 +168,8 @@ class DocumentService:
             raise FileNotFoundError(str(file_path))
 
         self.processor.delete_document_chunks(document.id)
-        return self.index_document(document)
+        document.status = "processing"
+        document.error_message = None
+        self.session.commit()
+        self.session.refresh(document)
+        return document
