@@ -92,3 +92,41 @@ def test_development_runs_without_a_jwt_secret() -> None:
     settings = Settings(_env_file=None, environment="development")
 
     assert settings.jwt_secret_key is None
+
+
+def test_llm_provider_order_defaults_to_deepseek_first() -> None:
+    settings = Settings(_env_file=None)
+
+    assert settings.llm_provider_order_list == ["deepseek", "gemini", "openai"]
+
+
+def test_llm_provider_order_is_normalized_and_deduplicated() -> None:
+    settings = Settings(_env_file=None, llm_provider_order=" OpenAI , deepseek ,, OPENAI ")
+
+    assert settings.llm_provider_order_list == ["openai", "deepseek"]
+
+
+def test_unknown_llm_provider_is_rejected() -> None:
+    """A typo here would silently disable answer generation."""
+    with pytest.raises(ValidationError, match="unknown providers"):
+        Settings(_env_file=None, llm_provider_order="deepseek,deepsek")
+
+
+def test_empty_llm_provider_order_means_offline_only() -> None:
+    settings = Settings(_env_file=None, llm_provider_order="")
+
+    assert settings.llm_provider_order_list == []
+
+
+def test_deepseek_secret_is_masked_and_readable() -> None:
+    settings = Settings(_env_file=None, deepseek_api_key="sk-test-value")
+
+    assert str(settings.deepseek_api_key) == "**********"
+    assert settings.deepseek_api_key_value == "sk-test-value"
+
+
+def test_deepseek_defaults_point_at_the_official_endpoint() -> None:
+    settings = Settings(_env_file=None)
+
+    assert settings.deepseek_base_url == "https://api.deepseek.com"
+    assert settings.deepseek_chat_model == "deepseek-chat"

@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import logging
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from typing import Any
 
 from app.core.config import Settings, get_settings
@@ -16,6 +16,11 @@ try:
     import google.generativeai as genai
 except ImportError:
     genai = None
+
+try:
+    from openai import OpenAI
+except ImportError:
+    OpenAI = None
 
 logger = logging.getLogger(__name__)
 
@@ -59,6 +64,8 @@ class RAGService:
         self._processor = processor
         self._gemini_model: Any | None = None
         self._gemini_initialized = False
+        self._deepseek_client: Any | None = None
+        self._deepseek_initialized = False
 
     @property
     def document_processor(self) -> Any:
@@ -83,6 +90,30 @@ class RAGService:
             self._gemini_model = None
         return self._gemini_model
 
+    def _get_deepseek_client(self) -> Any | None:
+        """Build an OpenAI-compatible client pointed at the DeepSeek endpoint.
+
+        DeepSeek is deliberately kept out of ``DocumentProcessor``: that client
+        also serves embeddings, and DeepSeek has no embeddings endpoint.
+        """
+        if self._deepseek_initialized:
+            return self._deepseek_client
+
+        self._deepseek_initialized = True
+        api_key = self.settings.deepseek_api_key_value
+        if not api_key or OpenAI is None:
+            return None
+
+        try:
+            self._deepseek_client = OpenAI(
+                api_key=api_key,
+                base_url=self.settings.deepseek_base_url,
+            )
+        except Exception:
+            logger.exception("DeepSeek client initialization failed")
+            self._deepseek_client = None
+        return self._deepseek_client
+
     def _generate_with_gemini(self, prompt: str) -> str | None:
         model = self._get_gemini_model()
         if model is None:
@@ -105,22 +136,65 @@ class RAGService:
             logger.exception("Gemini retry without generation config failed")
             return None
 
-    def _generate_with_openai(self, prompt: str) -> str | None:
-        client = self.document_processor.openai_client
-        if client is None:
-            return None
+    def _complete(
+        self,
+        client: Any,
+        model: str,
+        prompt: str,
+        label: str,
+    ) -> str | None:
+        """One non-streaming chat completion through an OpenAI-compatible client.
 
+        OpenAI and DeepSeek differ only in client and model, so they share this
+        body; ``label`` keeps their log lines distinguishable.
+        """
         try:
             response = client.chat.completions.create(
-                model=self.settings.openai_chat_model,
+                model=model,
                 messages=[{"role": "user", "content": prompt}],
                 temperature=self.settings.llm_temperature,
             )
             content = response.choices[0].message.content
             return content.strip() if content else None
         except Exception:
-            logger.exception("OpenAI generation failed")
+            logger.exception("%s generation failed", label)
             return None
+
+    def _complete_stream(
+        self,
+        client: Any,
+        model: str,
+        prompt: str,
+    ) -> Iterator[str]:
+        """Yield text deltas from an OpenAI-compatible streaming completion."""
+        stream = client.chat.completions.create(
+            model=model,
+            messages=[{"role": "user", "content": prompt}],
+            temperature=self.settings.llm_temperature,
+            stream=True,
+        )
+        for chunk in stream:
+            choices = getattr(chunk, "choices", None) or []
+            if not choices:
+                continue
+            delta = getattr(choices[0], "delta", None)
+            text = getattr(delta, "content", None) if delta is not None else None
+            if text:
+                yield text
+
+    def _generate_with_openai(self, prompt: str) -> str | None:
+        client = self.document_processor.openai_client
+        if client is None:
+            return None
+        return self._complete(client, self.settings.openai_chat_model, prompt, "OpenAI")
+
+    def _generate_with_deepseek(self, prompt: str) -> str | None:
+        client = self._get_deepseek_client()
+        if client is None:
+            return None
+        return self._complete(
+            client, self.settings.deepseek_chat_model, prompt, "DeepSeek"
+        )
 
     def _location_label(self, chunk: RetrievedChunk) -> str:
         name = str(chunk.metadata.get("filename") or "Unknown document")
@@ -193,15 +267,41 @@ Answer based on the document content. State clearly when the answer is not prese
         """Generate a grounded response using conversation history and retrieved context."""
         prompt = self._build_prompt(query, context_chunks, history)
 
-        gemini_response = self._generate_with_gemini(prompt)
-        if gemini_response:
-            return gemini_response
-
-        openai_response = self._generate_with_openai(prompt)
-        if openai_response:
-            return openai_response
+        for _, generate in self._batch_generators():
+            response = generate(prompt)
+            if response:
+                return response
 
         return self._offline_answer(context_chunks)
+
+    def _batch_generators(self) -> list[tuple[str, Callable[[str], str | None]]]:
+        """Resolve ``LLM_PROVIDER_ORDER`` to bound methods.
+
+        Methods are looked up on ``self`` at call time so subclasses and tests
+        can substitute a provider without touching the dispatch table.
+        """
+        available: dict[str, Callable[[str], str | None]] = {
+            "deepseek": self._generate_with_deepseek,
+            "gemini": self._generate_with_gemini,
+            "openai": self._generate_with_openai,
+        }
+        return [
+            (name, available[name])
+            for name in self.settings.llm_provider_order_list
+            if name in available
+        ]
+
+    def _stream_providers(self) -> list[tuple[str, Callable[[str], Iterator[str]]]]:
+        available: dict[str, Callable[[str], Iterator[str]]] = {
+            "deepseek": self._stream_with_deepseek,
+            "gemini": self._stream_with_gemini,
+            "openai": self._stream_with_openai,
+        }
+        return [
+            (name, available[name])
+            for name in self.settings.llm_provider_order_list
+            if name in available
+        ]
 
     def _stream_with_gemini(self, prompt: str) -> Iterator[str]:
         """Yield Gemini text deltas; raises if the provider call fails."""
@@ -226,21 +326,24 @@ Answer based on the document content. State clearly when the answer is not prese
         client = self.document_processor.openai_client
         if client is None:
             return
-
-        stream = client.chat.completions.create(
-            model=self.settings.openai_chat_model,
-            messages=[{"role": "user", "content": prompt}],
-            temperature=self.settings.llm_temperature,
-            stream=True,
+        yield from self._complete_stream(
+            client, self.settings.openai_chat_model, prompt
         )
-        for chunk in stream:
-            choices = getattr(chunk, "choices", None) or []
-            if not choices:
-                continue
-            delta = getattr(choices[0], "delta", None)
-            text = getattr(delta, "content", None) if delta is not None else None
-            if text:
-                yield text
+
+    def _stream_with_deepseek(self, prompt: str) -> Iterator[str]:
+        """Yield DeepSeek text deltas; raises if the provider call fails.
+
+        ``deepseek-reasoner`` also streams chain-of-thought in a separate
+        ``reasoning_content`` field. It is intentionally dropped: it is not
+        part of the answer, and mixing it into the reply would break citation
+        numbering.
+        """
+        client = self._get_deepseek_client()
+        if client is None:
+            return
+        yield from self._complete_stream(
+            client, self.settings.deepseek_chat_model, prompt
+        )
 
     def stream_answer(
         self,
@@ -258,7 +361,7 @@ Answer based on the document content. State clearly when the answer is not prese
         """
         prompt = self._build_prompt(query, context_chunks, history)
 
-        for provider in (self._stream_with_gemini, self._stream_with_openai):
+        for name, provider in self._stream_providers():
             produced = False
             try:
                 for text in provider(prompt):
@@ -269,7 +372,7 @@ Answer based on the document content. State clearly when the answer is not prese
                     raise
                 logger.exception(
                     "streaming provider failed before the first token",
-                    extra={"provider": provider.__name__},
+                    extra={"provider": name},
                 )
                 continue
             if produced:

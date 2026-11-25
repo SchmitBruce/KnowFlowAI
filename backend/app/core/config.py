@@ -10,6 +10,9 @@ VALID_LOG_LEVELS = {"CRITICAL", "ERROR", "WARNING", "INFO", "DEBUG"}
 # Presets understood by uvicorn; anything else must be a "<module>:<attribute>"
 # import string pointing at a zero-argument event loop factory.
 VALID_UVICORN_LOOPS = {"auto", "none", "asyncio", "uvloop", "zuvloop"}
+# Providers the RAG service knows how to call. A typo here would silently
+# disable answer generation, so unknown names are rejected at boot.
+VALID_LLM_PROVIDERS = {"deepseek", "gemini", "openai"}
 
 
 class Settings(BaseSettings):
@@ -42,6 +45,7 @@ class Settings(BaseSettings):
 
     google_api_key: SecretStr | None = None
     openai_api_key: SecretStr | None = None
+    deepseek_api_key: SecretStr | None = None
 
     jwt_secret_key: SecretStr | None = None
     jwt_expire_minutes: int = Field(default=60, ge=1, le=1440)
@@ -52,6 +56,14 @@ class Settings(BaseSettings):
     openai_chat_model: str = "gpt-3.5-turbo"
     openai_embedding_model: str = "text-embedding-3-small"
     local_embedding_model: str = "all-MiniLM-L6-v2"
+    # DeepSeek exposes an OpenAI-compatible chat API, so it reuses the openai
+    # SDK with a different base URL. It has no embeddings endpoint, so setting
+    # only DEEPSEEK_API_KEY leaves retrieval on the local/zero-vector path.
+    deepseek_base_url: str = "https://api.deepseek.com"
+    deepseek_chat_model: str = "deepseek-chat"
+    # Providers are tried left to right; unconfigured ones return nothing and
+    # the next one is used. Empty means "always answer offline".
+    llm_provider_order: str = "deepseek,gemini,openai"
 
     upload_dir: Path = BACKEND_DIR / "uploads"
     chroma_dir: Path = BACKEND_DIR / "chroma_db"
@@ -121,6 +133,20 @@ class Settings(BaseSettings):
             )
         return normalized
 
+    @field_validator("llm_provider_order")
+    @classmethod
+    def validate_llm_provider_order(cls, value: str) -> str:
+        names = [name.strip().lower() for name in value.split(",") if name.strip()]
+        unknown = [name for name in names if name not in VALID_LLM_PROVIDERS]
+        if unknown:
+            raise ValueError(
+                f"llm_provider_order contains unknown providers {unknown}; "
+                f"expected a subset of {sorted(VALID_LLM_PROVIDERS)}"
+            )
+        # De-duplicate but keep the declared priority order.
+        ordered = list(dict.fromkeys(names))
+        return ",".join(ordered)
+
     @model_validator(mode="after")
     def validate_chunking(self) -> "Settings":
         if self.chunk_overlap >= self.chunk_size:
@@ -162,6 +188,16 @@ class Settings(BaseSettings):
     @property
     def openai_api_key_value(self) -> str | None:
         return self.openai_api_key.get_secret_value() if self.openai_api_key else None
+
+    @property
+    def deepseek_api_key_value(self) -> str | None:
+        return (
+            self.deepseek_api_key.get_secret_value() if self.deepseek_api_key else None
+        )
+
+    @property
+    def llm_provider_order_list(self) -> list[str]:
+        return [name for name in self.llm_provider_order.split(",") if name]
 
 
 @lru_cache

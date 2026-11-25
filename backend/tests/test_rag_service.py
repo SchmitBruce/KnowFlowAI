@@ -258,3 +258,143 @@ def test_prompt_keeps_citation_numbers_next_to_the_excerpt() -> None:
 
     assert "[1] policy.pdf, page 1" in prompt
     assert "[2] policy.pdf, page 1" in prompt
+
+
+# --- DeepSeek provider (OpenAI-compatible) -------------------------------
+
+
+class FakeDelta:
+    def __init__(self, content: str | None = None, reasoning: str | None = None) -> None:
+        self.content = content
+        self.reasoning_content = reasoning
+
+
+class FakeChoice:
+    def __init__(self, content: str | None = None, reasoning: str | None = None) -> None:
+        self.delta = FakeDelta(content, reasoning)
+        self.message = FakeDelta(content, reasoning)
+
+
+class FakeCompletion:
+    def __init__(self, content: str | None = None, reasoning: str | None = None) -> None:
+        self.choices = [FakeChoice(content, reasoning)]
+
+
+class FakeDeepSeek:
+    """Minimal stand-in for ``openai.OpenAI`` pointed at DeepSeek."""
+
+    def __init__(
+        self,
+        *,
+        content: str | None = None,
+        deltas: list[tuple[str | None, str | None]] | None = None,
+        error: Exception | None = None,
+    ) -> None:
+        self.content = content
+        self.deltas = deltas or []
+        self.error = error
+        self.requests: list[dict[str, Any]] = []
+        completions = type("C", (), {"create": self._create})()
+        self.chat = type("Chat", (), {"completions": completions})()
+
+    def _create(self, **kwargs: Any) -> Any:
+        self.requests.append(kwargs)
+        if self.error is not None:
+            raise self.error
+        if kwargs.get("stream"):
+            return [FakeCompletion(text, reasoning) for text, reasoning in self.deltas]
+        return FakeCompletion(self.content)
+
+
+def _service_with_deepseek(
+    client: Any,
+    *,
+    order: str = "deepseek,gemini,openai",
+    processor: FakeProcessor | None = None,
+) -> RAGService:
+    settings = _settings(deepseek_api_key="sk-test", llm_provider_order=order)
+    service = RAGService(settings=settings, processor=processor or FakeProcessor())
+    service._deepseek_client = client  # noqa: SLF001 - bypass the SDK build
+    service._deepseek_initialized = True  # noqa: SLF001
+    return service
+
+
+def test_deepseek_generates_the_answer_when_listed_first() -> None:
+    client = FakeDeepSeek(content="Retention is seven years [1].")
+    service = _service_with_deepseek(client)
+
+    answer = service.generate_response("How long?", [chunk("Retention is seven years.")])
+
+    assert answer == "Retention is seven years [1]."
+    assert client.requests[0]["model"] == "deepseek-chat"
+    assert client.requests[0]["temperature"] == service.settings.llm_temperature
+
+
+def test_deepseek_is_not_called_when_it_is_last_and_openai_answers(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    client = FakeDeepSeek(content="from deepseek")
+    service = _service_with_deepseek(client, order="openai,deepseek")
+    monkeypatch.setattr(
+        service,
+        "_generate_with_openai",
+        lambda prompt: "from openai",
+    )
+
+    assert service.generate_response("How long?", []) == "from openai"
+    assert client.requests == []
+
+
+def test_deepseek_failure_falls_through_to_the_next_provider(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    service = _service_with_deepseek(FakeDeepSeek(error=RuntimeError("deepseek 500")))
+    monkeypatch.setattr(service, "_generate_with_gemini", lambda prompt: "from gemini")
+
+    assert service.generate_response("How long?", []) == "from gemini"
+
+
+def test_deepseek_failure_with_no_fallback_still_answers_offline() -> None:
+    service = _service_with_deepseek(FakeDeepSeek(error=RuntimeError("deepseek 500")))
+
+    answer = service.generate_response("unmatched query", [])
+
+    assert answer.startswith("Offline Mode - No AI provider is configured")
+
+
+def test_deepseek_client_is_not_built_without_a_key() -> None:
+    service = RAGService(settings=_settings(), processor=FakeProcessor())
+
+    assert service._get_deepseek_client() is None  # noqa: SLF001
+
+
+def test_stream_with_deepseek_drops_reasoning_content() -> None:
+    client = FakeDeepSeek(
+        deltas=[(None, "thinking about it"), ("Retention ", None), ("is 7 years [1].", None)]
+    )
+    service = _service_with_deepseek(client)
+
+    assert list(service.stream_answer("How long?", [])) == ["Retention ", "is 7 years [1]."]
+
+
+def test_stream_answer_falls_back_from_deepseek_before_the_first_token(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    service = _service_with_deepseek(FakeDeepSeek(error=RuntimeError("deepseek down")))
+    monkeypatch.setattr(service, "_stream_with_gemini", lambda prompt: iter(["from gemini"]))
+
+    assert list(service.stream_answer("How long?", [])) == ["from gemini"]
+
+
+def test_stream_answer_raises_when_deepseek_fails_mid_stream() -> None:
+    """Splicing two providers into one answer would break citations (ADR-003)."""
+
+    def broken(prompt: str) -> Any:
+        yield "Retention "
+        raise RuntimeError("deepseek stream dropped")
+
+    service = _service_with_deepseek(FakeDeepSeek())
+    service._stream_with_deepseek = broken  # type: ignore[method-assign]  # noqa: SLF001
+
+    with pytest.raises(RuntimeError, match="stream dropped"):
+        list(service.stream_answer("How long?", []))
