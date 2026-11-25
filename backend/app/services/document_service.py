@@ -126,6 +126,17 @@ class DocumentService:
             logger.exception("document indexing failed", extra={"document_id": document.id})
             raise
 
+        if not self._still_exists(document.id):
+            # Deleted while the job was running: the chunks were written after
+            # the delete cascade, so nothing else will ever remove them. They
+            # would surface as citations for a document the user cannot see.
+            self.processor.delete_document_chunks(document.id)
+            logger.warning(
+                "document removed while indexing; dropped its new chunks",
+                extra={"document_id": document.id},
+            )
+            raise DocumentNotFoundError(document.id)
+
         document.status = "ready"
         document.page_count = result.page_count
         document.chunk_count = result.chunk_count
@@ -134,8 +145,19 @@ class DocumentService:
         self.session.refresh(document)
         return document
 
+    def _still_exists(self, document_id: str) -> bool:
+        """Re-read the row so a delete from another session is visible here."""
+        return (
+            self.session.scalar(select(Document.id).where(Document.id == document_id))
+            is not None
+        )
+
     def delete_document(self, document_id: str, *, owner_id: str) -> None:
         document = self.get_document(document_id, owner_id=owner_id)
+        if document.status == "processing":
+            # Deleting now would race the index job: it writes vectors *after*
+            # this method removes them, leaving orphaned chunks behind.
+            raise DocumentBusyError(document_id)
 
         self.processor.delete_document_chunks(document.id)
         try:

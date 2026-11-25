@@ -88,6 +88,33 @@ describe('App URL routing', () => {
     );
   });
 
+  it('shows a loading message, not the upload prompt, while the deep link resolves', async () => {
+    signIn();
+    useUrl('/chat/conv-1?doc=doc-1');
+    let resolveConversation;
+    getConversation.mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          resolveConversation = resolve;
+        })
+    );
+
+    await renderApp();
+
+    expect(await screen.findByText('Loading conversation…')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /upload a document/i })).toBeNull();
+
+    await act(async () => {
+      resolveConversation({
+        ...CONVERSATION,
+        messages: [{ id: 'm-1', role: 'user', content: 'How long is retention?', sources: [] }],
+      });
+    });
+
+    expect(await screen.findByText('How long is retention?')).toBeInTheDocument();
+    expect(screen.queryByText('Loading conversation…')).toBeNull();
+  });
+
   it('drops a conversation id the server no longer has', async () => {
     signIn();
     useUrl('/chat/deleted?doc=doc-1');

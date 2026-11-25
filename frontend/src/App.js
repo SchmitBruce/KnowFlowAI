@@ -10,17 +10,18 @@ import {
   deleteConversation,
   deleteDocument,
   getConversation,
-  listConversations,
-  listDocuments,
   reindexDocument,
   renameConversation,
   uploadDocument,
 } from './data';
+import {
+  MAX_LOADED_PAGES,
+  loadConversationPages,
+  loadDocumentPages,
+} from './paging';
 import { buildChatUrl, pushLocation, readLocation, replaceLocation } from './routing';
 
 const ALLOWED_EXTENSIONS = ['.pdf', '.docx'];
-const DOCUMENT_PAGE_SIZE = 20;
-const CONVERSATION_PAGE_SIZE = 30;
 // Indexing is asynchronous (ADR-005). Poll only while a document is processing,
 // and give up after ~3 minutes so a stuck row cannot hammer the API forever.
 const INDEX_POLL_INTERVAL_MS = 1500;
@@ -41,8 +42,12 @@ function App() {
   const [authNotice, setAuthNotice] = useState('');
   const [documents, setDocuments] = useState([]);
   const [documentTotal, setDocumentTotal] = useState(0);
+  // How many pages of each list the sidebar is showing. Refresh reloads exactly
+  // those pages, so paging state survives uploads and deletes (KF-018).
+  const [documentPages, setDocumentPages] = useState(1);
   const [conversations, setConversations] = useState([]);
   const [conversationTotal, setConversationTotal] = useState(0);
+  const [conversationPages, setConversationPages] = useState(1);
   // The URL is the source of truth for the open thread, so a refresh, a
   // bookmark or a shared link restores the same conversation (KF-018).
   const [activeDocumentId, setActiveDocumentId] = useState(
@@ -64,18 +69,20 @@ function App() {
   const abortRef = useRef(null);
   const endRef = useRef(null);
   const uploadInputRef = useRef(null);
-  const documentsRef = useRef(documents);
-  const conversationsRef = useRef(conversations);
   // Read once: after the first load the URL follows state, not the other way.
   const restoreTargetRef = useRef(readLocation());
+  // Mirror of the page counters, read by in-flight refreshes to detect that the
+  // sidebar grew while they were waiting on the API.
+  const documentPagesRef = useRef(1);
+  const conversationPagesRef = useRef(1);
 
   useEffect(() => {
-    documentsRef.current = documents;
-  }, [documents]);
+    documentPagesRef.current = documentPages;
+  }, [documentPages]);
 
   useEffect(() => {
-    conversationsRef.current = conversations;
-  }, [conversations]);
+    conversationPagesRef.current = conversationPages;
+  }, [conversationPages]);
 
   const applyDocuments = useCallback((page) => {
     setDocuments(page.documents || []);
@@ -104,6 +111,10 @@ function App() {
         setMessages([]);
         setConversations([]);
         setDocuments([]);
+        // Paging and poll state belong to the session that produced it.
+        setDocumentPages(1);
+        setConversationPages(1);
+        setIndexPollAttempts(0);
         setActiveConversationId(null);
         setActiveDocumentId(null);
         setError(null);
@@ -120,16 +131,21 @@ function App() {
     (async () => {
       try {
         const [documentPage, conversationPage] = await Promise.all([
-          listDocuments({ pageSize: DOCUMENT_PAGE_SIZE }),
-          listConversations({ limit: CONVERSATION_PAGE_SIZE }),
+          loadDocumentPages(1),
+          loadConversationPages(1),
         ]);
         if (cancelled) return;
         applyDocuments(documentPage);
         applyConversations(conversationPage);
+        setDocumentPages(1);
+        setConversationPages(1);
 
         const target = restoreTargetRef.current;
         restoreTargetRef.current = null;
         if (!target.conversationId) return;
+        // Claim the loading state before the fetch so a reloaded deep link
+        // shows a loading message instead of the upload prompt.
+        setLoadingConversation(true);
         try {
           const conversation = await getConversation(target.conversationId);
           if (!cancelled) applyConversation(conversation);
@@ -143,6 +159,8 @@ function App() {
           } else if (getAccessToken()) {
             setError({ message: apiErrorMessage(openError) });
           }
+        } finally {
+          if (!cancelled) setLoadingConversation(false);
         }
       } catch (loadError) {
         if (!cancelled && getAccessToken()) {
@@ -187,21 +205,18 @@ function App() {
     );
   };
 
-  const documentPageSize = useCallback(
-    () => Math.min(100, Math.max(DOCUMENT_PAGE_SIZE, documentsRef.current.length)),
-    []
-  );
-
   const refreshDocuments = useCallback(async () => {
-    applyDocuments(await listDocuments({ pageSize: documentPageSize() }));
-  }, [applyDocuments, documentPageSize]);
+    const requestedPages = documentPagesRef.current;
+    const page = await loadDocumentPages(requestedPages);
+    // A "Load more" can land while this is in flight; applying the shorter
+    // result would silently drop the rows the user just loaded.
+    if (requestedPages === documentPagesRef.current) applyDocuments(page);
+  }, [applyDocuments]);
 
   const refreshConversations = useCallback(async () => {
-    applyConversations(
-      await listConversations({
-        limit: Math.max(CONVERSATION_PAGE_SIZE, conversationsRef.current.length),
-      })
-    );
+    const requestedPages = conversationPagesRef.current;
+    const page = await loadConversationPages(requestedPages);
+    if (requestedPages === conversationPagesRef.current) applyConversations(page);
   }, [applyConversations]);
 
   const send = async (rawText) => {
@@ -416,8 +431,10 @@ function App() {
     let cancelled = false;
     const timer = setTimeout(async () => {
       try {
-        const page = await listDocuments({ pageSize: documentPageSize() });
-        if (!cancelled) applyDocuments(page);
+        // Reload every page the sidebar is showing: a reindexed document can sit
+        // on any of them, and one page of rows per tick is what the default
+        // single-page sidebar already cost.
+        await refreshDocuments();
       } catch (pollError) {
         // A failed poll leaves the row as it is; the reindex button remains.
       }
@@ -427,7 +444,7 @@ function App() {
       cancelled = true;
       clearTimeout(timer);
     };
-  }, [session, processingIds, indexPollAttempts, applyDocuments, documentPageSize]);
+  }, [session, processingIds, indexPollAttempts, refreshDocuments]);
 
   const handleDeleteDocument = async (document) => {
     if (!window.confirm(`Delete "${document.filename}"? This cannot be undone.`)) return;
@@ -488,17 +505,14 @@ function App() {
   };
 
   const loadMoreDocuments = async () => {
+    if (documentPages >= MAX_LOADED_PAGES) return;
+    const nextPages = documentPages + 1;
     setLoadingMore('documents');
     try {
-      const page = await listDocuments({
-        page: Math.floor(documentsRef.current.length / DOCUMENT_PAGE_SIZE) + 1,
-        pageSize: DOCUMENT_PAGE_SIZE,
-      });
-      setDocuments((previous) => {
-        const seen = new Set(previous.map((document) => document.id));
-        return [...previous, ...(page.documents || []).filter((item) => !seen.has(item.id))];
-      });
-      setDocumentTotal(page.total || 0);
+      // Refetching pages 1..next keeps the list gap-free: offset appending
+      // duplicates or skips rows whenever one is inserted at the top.
+      applyDocuments(await loadDocumentPages(nextPages));
+      setDocumentPages(nextPages);
     } catch (loadError) {
       if (getAccessToken()) setError({ message: apiErrorMessage(loadError) });
     } finally {
@@ -507,20 +521,12 @@ function App() {
   };
 
   const loadMoreConversations = async () => {
+    if (conversationPages >= MAX_LOADED_PAGES) return;
+    const nextPages = conversationPages + 1;
     setLoadingMore('conversations');
     try {
-      const page = await listConversations({
-        limit: CONVERSATION_PAGE_SIZE,
-        offset: conversationsRef.current.length,
-      });
-      setConversations((previous) => {
-        const seen = new Set(previous.map((conversation) => conversation.id));
-        return [
-          ...previous,
-          ...(page.conversations || []).filter((item) => !seen.has(item.id)),
-        ];
-      });
-      setConversationTotal(page.total || 0);
+      applyConversations(await loadConversationPages(nextPages));
+      setConversationPages(nextPages);
     } catch (loadError) {
       if (getAccessToken()) setError({ message: apiErrorMessage(loadError) });
     } finally {
@@ -549,8 +555,13 @@ function App() {
         uploading={uploading}
         busyDocumentId={busyDocumentId}
         busy={busy}
-        hasMoreDocuments={documents.length < documentTotal}
-        hasMoreConversations={conversations.length < conversationTotal}
+        hasMoreDocuments={
+          documents.length < documentTotal && documentPages < MAX_LOADED_PAGES
+        }
+        hasMoreConversations={
+          conversations.length < conversationTotal &&
+          conversationPages < MAX_LOADED_PAGES
+        }
         loadingMore={loadingMore}
         fileInputRef={uploadInputRef}
         onNewChat={startNewChat}
@@ -587,6 +598,7 @@ function App() {
           messages={messages}
           onRetry={retry}
           onUploadClick={() => uploadInputRef.current && uploadInputRef.current.click()}
+          loading={loadingConversation}
           endRef={endRef}
         />
 

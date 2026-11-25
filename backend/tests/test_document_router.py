@@ -369,6 +369,20 @@ def test_reindex_is_rejected_while_indexing(api, monkeypatch) -> None:
     assert "already being indexed" in response.json()["detail"]
 
 
+def test_delete_is_rejected_while_indexing(api, monkeypatch) -> None:
+    """Deleting mid-index would let the job rewrite the chunks it just removed."""
+    client, _, _, _ = api
+    monkeypatch.setattr(index_queue, "submit_index_job", lambda document_id: True)
+    document_id = _upload(client)["document_id"]
+
+    response = client.delete(f"/api/documents/{document_id}")
+
+    assert response.status_code == 409
+    assert "still being indexed" in response.json()["detail"]
+    assert client.get(f"/api/documents/{document_id}").json()["status"] == "processing"
+
+
+
 def test_upload_reports_503_when_the_queue_is_shut_down(api, monkeypatch) -> None:
     client, _, _, _ = api
 

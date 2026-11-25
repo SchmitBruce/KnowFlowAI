@@ -1,4 +1,5 @@
 import logging
+from dataclasses import dataclass
 from pathlib import Path
 from uuid import uuid4
 
@@ -33,13 +34,33 @@ REINDEX_ERROR_DETAIL = "Unable to reindex the document."
 DOCUMENT_NOT_FOUND_DETAIL = "Document not found."
 MIME_CONTENT_MISMATCH_DETAIL = "The declared file type does not match the file content."
 QUEUE_UNAVAILABLE_DETAIL = "Indexing is unavailable; the server is shutting down."
-ALLOWED_CONTENT_TYPES = {
-    ".pdf": frozenset({"application/pdf", "application/x-pdf"}),
-    ".docx": frozenset({
-        "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
-    }),
+DOCUMENT_BUSY_DELETE_DETAIL = (
+    "This document is still being indexed. Try again in a moment."
+)
+
+
+@dataclass(frozen=True)
+class UploadFormat:
+    """What a browser may declare for a suffix, and what the bytes must be."""
+
+    content_types: frozenset[str]
+    signature: bytes
+
+
+# One entry per suffix the parser registry accepts. Keeping the media type and
+# the magic bytes together means a new format cannot be half-registered.
+UPLOAD_FORMATS: dict[str, UploadFormat] = {
+    ".pdf": UploadFormat(
+        content_types=frozenset({"application/pdf", "application/x-pdf"}),
+        signature=b"%PDF-",
+    ),
+    ".docx": UploadFormat(
+        content_types=frozenset(
+            {"application/vnd.openxmlformats-officedocument.wordprocessingml.document"}
+        ),
+        signature=b"PK\x03\x04",
+    ),
 }
-FILE_SIGNATURES = {".pdf": b"%PDF-", ".docx": b"PK\x03\x04"}
 
 
 def _safe_filename(filename: str | None) -> str:
@@ -67,7 +88,10 @@ def _validate_upload_suffix(filename: str) -> None:
 def _validate_upload_media_type(filename: str, content_type: str | None) -> None:
     suffix = Path(filename).suffix.lower()
     normalized_type = (content_type or "").split(";", maxsplit=1)[0].strip().lower()
-    if normalized_type not in ALLOWED_CONTENT_TYPES[suffix]:
+    # A suffix the registry can read but that has no declared content type is a
+    # configuration gap, not a server error: reject the upload, do not 500.
+    upload_format = UPLOAD_FORMATS.get(suffix)
+    if upload_format is None or normalized_type not in upload_format.content_types:
         raise HTTPException(
             status_code=415,
             detail="The declared file type is not allowed for this extension.",
@@ -144,8 +168,9 @@ def upload_document(
     _validate_upload_suffix(safe_filename)
     _validate_upload_media_type(safe_filename, file.content_type)
     suffix = Path(safe_filename).suffix.lower()
+    upload_format = UPLOAD_FORMATS[suffix]
 
-    stored_filename = f"{uuid4().hex}{Path(safe_filename).suffix.lower()}"
+    stored_filename = f"{uuid4().hex}{suffix}"
     settings.upload_dir.mkdir(parents=True, exist_ok=True)
     upload_path = settings.upload_dir / stored_filename
 
@@ -161,7 +186,7 @@ def upload_document(
             file=file,
             target=upload_path,
             max_bytes=settings.max_upload_size_mb * 1024 * 1024,
-            signature=FILE_SIGNATURES[suffix],
+            signature=upload_format.signature,
         )
         document.file_size_bytes = file_size_bytes
         db.commit()
@@ -247,6 +272,8 @@ def delete_document(
         DocumentService(db).delete_document(document_id, owner_id=current_user.id)
     except DocumentNotFoundError:
         raise HTTPException(status_code=404, detail=DOCUMENT_NOT_FOUND_DETAIL) from None
+    except DocumentBusyError:
+        raise HTTPException(status_code=409, detail=DOCUMENT_BUSY_DELETE_DETAIL) from None
     return Response(status_code=204)
 
 

@@ -140,33 +140,20 @@ function serverDetail(error) {
   return '';
 }
 
-export function authErrorMessage(error) {
-  if (error && error.code === 'ECONNABORTED') {
-    return 'The request timed out. Please try again.';
-  }
-
-  const status = error && error.response ? error.response.status : null;
-  switch (status) {
-    case 401:
-      return 'Incorrect email or password.';
-    case 409:
-      return 'That email is already registered. Sign in instead.';
-    case 422:
-      return serverDetail(error) || 'Check the email format and use a password of at least 12 characters.';
-    case 429:
-      return 'Too many attempts. Wait a minute before trying again.';
-    case 503:
-      return 'Authentication is not configured on the server. Contact the administrator.';
-    default:
-      if (error && error.response) {
-        return serverDetail(error) || `Server error: ${status}`;
-      }
-      if (error && error.request) {
-        return 'Cannot connect to the API. Check that the backend is running and that the API address is configured.';
-      }
-      return (error && error.message) || 'Unexpected error.';
-  }
-}
+/**
+ * Copy for a failed login or registration.
+ *
+ * A 401 here means "wrong credentials", not "your session expired", so the few
+ * auth-specific cases override the generic mapping; everything else (network
+ * errors, timeouts, 5xx) is identical and comes from `apiErrorMessage`.
+ */
+const AUTH_MESSAGES = {
+  401: 'Incorrect email or password.',
+  409: 'That email is already registered. Sign in instead.',
+  422: 'Check the email format and use a password of at least 12 characters.',
+  429: 'Too many attempts. Wait a minute before trying again.',
+  503: 'Authentication is not configured on the server. Contact the administrator.',
+};
 
 export function apiErrorMessage(error, options = {}) {
   const timeoutMessage = options.timeoutMessage || 'The request timed out. Please try again.';
@@ -204,4 +191,13 @@ export function apiErrorMessage(error, options = {}) {
       }
       return (error && error.message) || 'Unexpected error.';
   }
+}
+
+export function authErrorMessage(error) {
+  const status = error && error.response ? error.response.status : null;
+  if (status === 422) {
+    // The validator names the offending field; prefer that wording.
+    return serverDetail(error) || AUTH_MESSAGES[422];
+  }
+  return AUTH_MESSAGES[status] || apiErrorMessage(error);
 }

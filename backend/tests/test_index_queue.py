@@ -170,6 +170,24 @@ def test_shutdown_refuses_new_jobs(store: Store) -> None:
         queue.submit(store.document_id)
 
 
+def test_shutdown_does_not_leave_jobs_pending(store: Store) -> None:
+    """Cancelled futures never run ``_run``, so shutdown has to clear the set.
+
+    Otherwise ``wait_for_idle`` blocks on jobs that no thread will ever start.
+    """
+    processor = RecordingProcessor()
+    processor.block = True
+    queue = build_queue(store, processor)
+
+    assert queue.submit(store.document_id) is True
+    assert processor.started.wait(timeout=5)
+    queue.shutdown()
+
+    assert queue.wait_for_idle(timeout=1) is True
+    processor.release.set()
+
+
+
 def test_reconcile_marks_interrupted_rows_failed(store: Store) -> None:
     count = reconcile_interrupted_documents(store.database.session)
 

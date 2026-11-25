@@ -62,9 +62,31 @@ function Welcome({ onUploadClick }) {
   );
 }
 
-function MessageList({ messages, onRetry, onUploadClick, endRef }) {
+/**
+ * Shown while a conversation is being fetched.
+ *
+ * Without it, opening a thread from the sidebar or a deep link rendered the
+ * upload prompt first, because the message list is empty until the request
+ * resolves (KF-018).
+ */
+function LoadingConversation() {
+  return (
+    <div className="welcome-screen">
+      <div className="welcome-content" role="status">
+        <h1>Loading conversation…</h1>
+        <div className="typing-indicator" aria-label="Loading the conversation">
+          <span />
+          <span />
+          <span />
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function MessageList({ messages, onRetry, onUploadClick, endRef, loading }) {
   if (messages.length === 0) {
-    return <Welcome onUploadClick={onUploadClick} />;
+    return loading ? <LoadingConversation /> : <Welcome onUploadClick={onUploadClick} />;
   }
 
   return (

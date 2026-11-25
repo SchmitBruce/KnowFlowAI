@@ -16,7 +16,10 @@ from dataclasses import dataclass
 
 from app.parsers.base import PageText
 
-SENTENCE_BOUNDARY = re.compile(r"(?<=[.!?])\s+")
+# Latin sentences end with punctuation *and* a space; CJK sentences end with a
+# full-width mark and no space at all. Splitting only on the Latin form left
+# Chinese and Japanese pages as one unbounded run of text.
+SENTENCE_BOUNDARY = re.compile(r"(?<=[.!?])\s+|(?<=[。！？；])")
 
 
 @dataclass(frozen=True)
@@ -29,7 +32,32 @@ class Chunk:
 
 
 def split_text(text: str, chunk_size: int, chunk_overlap: int) -> list[str]:
-    """Split one page at paragraph, then sentence, then hard boundaries."""
+    """Split one page at paragraph, then sentence, then character boundaries.
+
+    Every returned chunk is at most ``chunk_size`` characters. The boundary
+    passes cannot promise that on their own: one "sentence" longer than the
+    limit (a table dump, a wall of CJK text without full-width stops) survives
+    them whole, so oversized pieces are windowed afterwards.
+    """
+    return [
+        window
+        for chunk in _split_on_boundaries(text, chunk_size, chunk_overlap)
+        for window in _window(chunk, chunk_size, chunk_overlap)
+    ]
+
+
+def _window(text: str, chunk_size: int, chunk_overlap: int) -> list[str]:
+    """Cut one piece into overlapping windows of at most ``chunk_size``."""
+    if len(text) <= chunk_size:
+        return [text]
+
+    step = max(1, chunk_size - chunk_overlap)
+    windows = [text[start : start + chunk_size] for start in range(0, len(text), step)]
+    return [window for window in windows if window.strip()]
+
+
+def _split_on_boundaries(text: str, chunk_size: int, chunk_overlap: int) -> list[str]:
+    """Split at the largest boundary that fits; may still exceed ``chunk_size``."""
     if len(text) <= chunk_size:
         return [text]
 

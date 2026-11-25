@@ -24,6 +24,24 @@ describe('MessageList', () => {
     expect(screen.getByRole('button', { name: /upload a document/i })).toBeInTheDocument();
   });
 
+  it('does not offer the upload prompt while a conversation is loading', () => {
+    // Regression: opening a thread showed "Upload a document and ask questions
+    // about it" until the fetch resolved.
+    render(
+      <MessageList
+        messages={[]}
+        onRetry={jest.fn()}
+        onUploadClick={jest.fn()}
+        endRef={endRef}
+        loading
+      />
+    );
+
+    expect(screen.getByRole('status')).toHaveTextContent('Loading conversation…');
+    expect(screen.queryByRole('button', { name: /upload a document/i })).toBeNull();
+    expect(screen.queryByRole('heading', { name: 'Document Chatbot' })).toBeNull();
+  });
+
   it('renders assistant markdown without injecting raw HTML', () => {
     render(
       <MessageList

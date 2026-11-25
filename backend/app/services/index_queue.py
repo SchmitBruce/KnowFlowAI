@@ -94,8 +94,13 @@ class IndexQueue:
             return self._idle.wait_for(lambda: not self._pending, timeout=timeout)
 
     def shutdown(self, *, wait: bool = False) -> None:
-        with self._lock:
+        with self._idle:
             self._closed = True
+            # Queued futures are cancelled below, so ``_run`` never reaches its
+            # own cleanup: clear the bookkeeping here or ``wait_for_idle`` would
+            # wait on jobs that will never run.
+            self._pending.clear()
+            self._idle.notify_all()
         self._executor.shutdown(wait=wait, cancel_futures=True)
 
     def _run(self, document_id: str) -> None:

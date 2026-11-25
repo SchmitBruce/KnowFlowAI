@@ -299,8 +299,10 @@ Answer based on the document content. State clearly when the answer is not prese
             return matching_chunks
 
         # Fewer than three chunks cleared the threshold, so the recall set is
-        # returned instead of nothing. Tightening this policy is tracked in
-        # docs/known_issues.md (KF-006).
+        # returned instead of nothing. Chroma also runs with its default space
+        # and embeddings are not version-tagged yet, so the threshold is a weak
+        # filter: tightening this policy is tracked as KF-007 in
+        # docs/known_issues.md.
         return results
 
     def _dedupe(self, chunks: list[RetrievedChunk]) -> list[RetrievedChunk]:

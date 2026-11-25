@@ -66,3 +66,35 @@ def test_pages_without_pagination_keep_unknown_page_number() -> None:
 
 def test_split_text_returns_short_text_unchanged() -> None:
     assert split_text("short", chunk_size=100, chunk_overlap=10) == ["short"]
+
+
+def test_text_without_sentence_boundaries_respects_the_chunk_size() -> None:
+    """Regression: a run-on page produced chunks twice the configured size.
+
+    Neither paragraph nor sentence splitting can shorten a single boundary-less
+    run of text, so the windowing pass has to cap it.
+    """
+    chunks = split_text("a" * 3000, chunk_size=1000, chunk_overlap=200)
+
+    assert len(chunks) > 1
+    assert max(len(chunk) for chunk in chunks) <= 1000
+
+
+def test_cjk_pages_split_on_full_width_stops() -> None:
+    """Chinese text has no space after its stop marks, so the CJK boundary is needed."""
+    sentence = "这是一段用来验证中文断句的说明文字。"
+    text = sentence * 80
+
+    chunks = split_text(text, chunk_size=200, chunk_overlap=0)
+
+    assert len(chunks) > 1
+    assert all(len(chunk) <= 200 for chunk in chunks)
+    assert all(chunk.endswith("。") for chunk in chunks)
+
+
+def test_hard_split_keeps_text_that_fits_in_one_chunk() -> None:
+    """The windowing pass must not fragment content the boundary pass already fits."""
+    text = "First paragraph.\n\nSecond paragraph."
+
+    assert split_text(text, chunk_size=1000, chunk_overlap=200) == [text]
+

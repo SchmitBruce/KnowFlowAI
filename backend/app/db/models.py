@@ -1,7 +1,8 @@
 """ORM models for the document registry.
 
 Schema decisions live in ``docs/adr/ADR-004-document-conversation-data-model.md``.
-Background jobs are not modelled yet; they arrive with S5.
+There is no jobs table: ADR-005 makes the ``documents`` row itself the record of
+an index job, so ``status`` is the only queue state the system stores.
 """
 
 from __future__ import annotations
