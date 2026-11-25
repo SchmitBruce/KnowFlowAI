@@ -838,3 +838,41 @@ e2e   : 7 passed（msedge：原 5 例中文化 + 知识库页 + 出题页）
 - 出题记录落库与历史页：当前一次生成一次作答，刷新即失；若需要"错题本"要加表和接口。
 - 页眉页脚与扫描件 OCR：刻意排除/P2。
 - 知识库页的会话维度搜索：文档搜索已做，会话搜索仍缺（backlog M4）。
+
+## 18. 零向量检索降级为关键词评分（修复"PPT 只能读到第 21-28 页"）（2026-11-25）
+
+### 18.1 现象与根因
+
+用户上传 28 页 PPT，提问时 AI"只能读到第 21-28 页"，前 20 页无法回答。
+
+排查：`PptxParser` 对该文件 28 页全部解析成功（逐页 46-877 字符），向量库也存了 28 个 chunk——**解析层无丢页**。根因在检索层：
+
+1. DeepSeek 没有 embedding 接口、本地 sentence-transformers 未安装，`get_embedding` 返回全零向量，库存量向量也全为零。
+2. 零向量下所有 chunk 的距离都是精确的 0（并列），Chroma 对并列项按**插入序倒序**返回。
+3. top_k=8，于是 28 页 PPT 每次提问只拿到 chunk 27→20（第 21-28 页），前 20 页永远进不了上下文。PDF（20 页只露 13-20）同因；DOCX 因只有 6 块未超 top_k 暂未暴露。
+
+### 18.2 修复
+
+`DocumentProcessor.search_documents` 增加降级路径：
+
+- 触发条件：查询向量为全零，**或**存量向量为全零（按 scope 抽样 1 条检测——覆盖"先零向量入库、后装 embedding 模型"的混合态，防止装模型后 bug 复发）。
+- 降级行为：取 scope 内全部 chunk，按查询词与正文的重合度评分排序。分词规则：英文词/数字权重 1.0；CJK 连续串权重 1.0，长度 ≥3 时另贡献字符二元组（权重 0.5，短语不逐字出现也能命中）。
+- 0 分并列按（document_id, chunk_index）升序——**文档开头页永远可达**，这正是原 bug 的反面。
+- 降级结果 `distance=None`，`_filter_results` 的距离阈值对整体放行（相关性在排序里，不在绝对分值里）。
+- 兼容性修复：Chroma `get(include=["embeddings"])` 返回 numpy 数组，`sample or {}` 会触发 "truth value ambiguous"，改为显式判空。
+
+### 18.3 验证
+
+```text
+pytest : 200 passed，coverage 90.39%（阈值 85%）；ruff / mypy 通过
+实测   : 28 页 PPT"组员介绍与分工"→ 首中第 2 页；"遇到的问题和解决"→ 首中第 27 页；
+         "商城首页"→ 第 17 页第 2 位；PDF"如何注册账号"→ 第 1-8 页；
+         DOCX"实验结论"→ 相关 chunk 排前
+新增用例: test_document_processor.py +4（关键词排序、0 分保持文档序、
+         top_k 截断、混合态降级/真向量仍走 Chroma），test_vector_isolation 7 例全过
+```
+
+### 18.4 没做
+
+- KF-007 主体（cosine 空间、embedding 模型版本 metadata、重建脚本）仍开放。
+- 关键词评分是无语义的词面匹配，专有名词改写（如"登录鉴权"查"JWT"）仍靠二元组兜底；真正语义检索需要装 sentence-transformers（约 2GB）或配置 OpenAI embedding。

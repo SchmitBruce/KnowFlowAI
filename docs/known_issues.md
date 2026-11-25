@@ -31,7 +31,7 @@
 | KF-004 | High | Resolved | S2/S3 数据库没有迁移到 S4 非空 `owner_id` 外键（2026-11-24 提供迁移脚本） |
 | KF-005 | High | Resolved | JWT 配置未进入示例和环境文档，默认认证返回 503（2026-11-23 修复） |
 | KF-006 | High | Resolved | 上传已移入后台索引队列，聊天与上传都不再占用请求线程（2026-11-25 ADR-005） |
-| KF-007 | Medium | Open | Chroma 未显式 cosine，未记录模型版本，零向量回退静默降质 |
+| KF-007 | Medium | Open（已缓解） | Chroma 未显式 cosine，未记录模型版本；零向量已降级为关键词检索（2026-11-25） |
 | KF-008 | Medium | Resolved | 来源仍是字符串，没有结构化页码引用（2026-11-24 P2-04 修复） |
 | KF-009 | Medium | Resolved | DOCX 全文解析（表格/文本框/内容控件 + 显式分页符逻辑页）并新增 PPTX 解析（2026-11-25） |
 | KF-010 | Medium | Open | 限流为进程内实现，多 worker/代理场景不可靠 |
@@ -307,8 +307,13 @@ TypeError: _document() missing 1 required positional argument: 'owner_id'
 - 显式配置 cosine。
 - 集合级别记录 embedding model/dim。
 - 查询时校验一致性，不一致拒绝并提示重建。
-- 零向量策略二选一：拒绝索引并返回 503，或降级关键词检索。
 - 增加重建索引脚本和指标对比。
+
+已落地的缓解（2026-11-25）：
+
+- **零向量检索降级为关键词评分**：`search_documents` 在查询向量为全零或存量向量为全零时，不再走 Chroma 排序（零向量下所有距离并列，Chroma 按插入序倒序返回并列项，28 页 PPT 只会露出最后 8 页），改为按查询词与 chunk 的重合度排序（CJK 语句另贡献二元组，权重 0.5），0 分并列保持文档顺序——开头页永远可达。
+- 实测（真实数据）：28 页 PPT 检索"组员介绍与分工"首中第 2 页、"遇到的问题"首中第 27 页；20 页 PDF "如何注册账号"返回第 1-8 页。此前三者分别只能命中第 21-28 / 13-20 页。
+- 残余问题：cosine 空间、embedding 模型版本治理（KF-007 主体）仍开放；真实语义检索需安装 sentence-transformers 或配置 OpenAI embedding。
 
 ## KF-008 来源不是结构化引用
 
