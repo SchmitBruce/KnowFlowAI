@@ -8,6 +8,7 @@ never leaves a deleted row pointing at orphaned data.
 from __future__ import annotations
 
 import logging
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -20,7 +21,22 @@ from app.services.document_processor import get_document_processor
 
 logger = logging.getLogger(__name__)
 
-GENERIC_INDEX_ERROR = "Indexing failed. Check the server log for details."
+GENERIC_INDEX_ERROR = "索引失败，请查看服务端日志了解详情。"
+SUPPORTED_FILE_TYPES = ("pdf", "docx", "pptx")
+
+
+@dataclass(frozen=True)
+class DocumentStats:
+    """Aggregated knowledge-base counters."""
+
+    total: int = 0
+    ready: int = 0
+    processing: int = 0
+    failed: int = 0
+    total_size_bytes: int = 0
+    total_pages: int = 0
+    total_chunks: int = 0
+    by_type: dict[str, int] = field(default_factory=dict)
 
 
 class DocumentNotFoundError(LookupError):
@@ -74,19 +90,80 @@ class DocumentService:
         owner_id: str,
         page: int = 1,
         page_size: int = 20,
+        query: str | None = None,
+        file_type: str | None = None,
     ) -> tuple[list[Document], int]:
-        total_statement = (
-            select(func.count()).select_from(Document).where(Document.owner_id == owner_id)
-        )
+        """Return one page of the owner's documents, newest first.
+
+        ``query`` matches the original filename case-insensitively and
+        ``file_type`` narrows the list to one format; both feed the knowledge
+        base search, so the count and the page always describe the same filter.
+        """
+        conditions = [Document.owner_id == owner_id]
+        if query and query.strip():
+            conditions.append(
+                Document.original_filename.icontains(query.strip(), autoescape=True)
+            )
+        if file_type in SUPPORTED_FILE_TYPES:
+            conditions.append(
+                func.lower(Document.original_filename).like(f"%.{file_type.lower()}")
+            )
+
+        total_statement = select(func.count()).select_from(Document).where(*conditions)
         total = self.session.scalar(total_statement) or 0
         statement = (
             select(Document)
-            .where(Document.owner_id == owner_id)
+            .where(*conditions)
             .order_by(Document.created_at.desc(), Document.id.desc())
             .offset((page - 1) * page_size)
             .limit(page_size)
         )
         return list(self.session.scalars(statement)), total
+
+    def document_stats(self, *, owner_id: str) -> DocumentStats:
+        """Aggregate the counters the knowledge base header shows.
+
+        One row scan keeps every number consistent with the others; the list of
+        filenames is the only extra column and is needed for the per-format
+        breakdown, which SQL cannot group by suffix portably.
+        """
+        rows = self.session.execute(
+            select(
+                Document.status,
+                Document.file_size_bytes,
+                Document.page_count,
+                Document.chunk_count,
+                Document.original_filename,
+            ).where(Document.owner_id == owner_id)
+        ).all()
+
+        by_type: dict[str, int] = {}
+        ready = processing = failed = 0
+        total_size = total_pages = total_chunks = 0
+        for status, size, pages, chunks, filename in rows:
+            if status == "ready":
+                ready += 1
+            elif status == "processing":
+                processing += 1
+            elif status == "failed":
+                failed += 1
+            total_size += size or 0
+            total_pages += pages or 0
+            total_chunks += chunks or 0
+            suffix = Path(filename).suffix.lstrip(".").lower()
+            if suffix:
+                by_type[suffix] = by_type.get(suffix, 0) + 1
+
+        return DocumentStats(
+            total=len(rows),
+            ready=ready,
+            processing=processing,
+            failed=failed,
+            total_size_bytes=total_size,
+            total_pages=total_pages,
+            total_chunks=total_chunks,
+            by_type=by_type,
+        )
 
     def get_document(self, document_id: str, *, owner_id: str) -> Document:
         statement = select(Document).where(
@@ -185,7 +262,7 @@ class DocumentService:
         if not file_path.is_file():
             self.mark_failed(
                 document,
-                "Original file is missing; upload the document again.",
+                "原始文件已丢失，请重新上传。",
             )
             raise FileNotFoundError(str(file_path))
 

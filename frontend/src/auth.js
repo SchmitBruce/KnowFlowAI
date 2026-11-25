@@ -148,15 +148,15 @@ function serverDetail(error) {
  * errors, timeouts, 5xx) is identical and comes from `apiErrorMessage`.
  */
 const AUTH_MESSAGES = {
-  401: 'Incorrect email or password.',
-  409: 'That email is already registered. Sign in instead.',
-  422: 'Check the email format and use a password of at least 12 characters.',
-  429: 'Too many attempts. Wait a minute before trying again.',
-  503: 'Authentication is not configured on the server. Contact the administrator.',
+  401: '邮箱或密码不正确。',
+  409: '该邮箱已注册，请直接登录。',
+  422: '请检查邮箱格式，密码至少需要 12 个字符。',
+  429: '尝试次数过多，请一分钟后再试。',
+  503: '服务端未配置登录服务，请联系管理员。',
 };
 
 export function apiErrorMessage(error, options = {}) {
-  const timeoutMessage = options.timeoutMessage || 'The request timed out. Please try again.';
+  const timeoutMessage = options.timeoutMessage || '请求超时，请稍后重试。';
 
   if (error && error.code === 'ECONNABORTED') {
     return timeoutMessage;
@@ -165,31 +165,31 @@ export function apiErrorMessage(error, options = {}) {
   const status = error && error.response ? error.response.status : null;
   switch (status) {
     case 401:
-      return 'Your session expired. Sign in again.';
+      return '登录状态已过期，请重新登录。';
     case 403:
-      return 'You do not have access to this resource.';
+      return '你没有访问该资源的权限。';
     case 404:
-      return serverDetail(error) || 'The resource was not found.';
+      return serverDetail(error) || '请求的资源不存在。';
     case 409:
-      return serverDetail(error) || 'That action conflicts with the current state.';
+      return serverDetail(error) || '当前状态不允许该操作。';
     case 413:
-      return 'The file is too large for the server limit.';
+      return '文件超过服务端大小限制。';
     case 415:
-      return serverDetail(error) || 'That file type is not supported.';
+      return serverDetail(error) || '暂不支持该文件类型。';
     case 422:
-      return serverDetail(error) || 'The request was rejected as invalid.';
+      return serverDetail(error) || '请求内容无效，已被拒绝。';
     case 429:
-      return 'Too many requests. Wait a minute before trying again.';
+      return '请求过于频繁，请一分钟后再试。';
     case 503:
-      return serverDetail(error) || 'The service is temporarily unavailable.';
+      return serverDetail(error) || '服务暂时不可用，请稍后重试。';
     default:
       if (error && error.response) {
-        return serverDetail(error) || `Server error: ${status}`;
+        return serverDetail(error) || `服务端错误：${status}`;
       }
       if (error && error.request) {
-        return 'Cannot connect to the API. Check that the backend is running and that the API address is configured.';
+        return '无法连接到服务端，请确认后端已启动且 API 地址配置正确。';
       }
-      return (error && error.message) || 'Unexpected error.';
+      return (error && error.message) || '发生未知错误。';
   }
 }
 

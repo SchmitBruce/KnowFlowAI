@@ -2,7 +2,9 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import './App.css';
 import AuthPanel from './AuthPanel';
 import Composer from './Composer';
+import KnowledgeView from './KnowledgeView';
 import MessageList from './MessageList';
+import QuizView from './QuizView';
 import Sidebar from './Sidebar';
 import { apiErrorMessage, getAccessToken, loadSession, signOut, subscribeSession } from './auth';
 import { streamAnswer } from './chatStream';
@@ -19,9 +21,16 @@ import {
   loadConversationPages,
   loadDocumentPages,
 } from './paging';
-import { buildChatUrl, pushLocation, readLocation, replaceLocation } from './routing';
+import {
+  buildChatUrl,
+  buildViewUrl,
+  pushLocation,
+  readLocation,
+  replaceLocation,
+  viewFromPath,
+} from './routing';
 
-const ALLOWED_EXTENSIONS = ['.pdf', '.docx'];
+const ALLOWED_EXTENSIONS = ['.pdf', '.docx', '.pptx'];
 // Indexing is asynchronous (ADR-005). Poll only while a document is processing,
 // and give up after ~3 minutes so a stuck row cannot hammer the API forever.
 const INDEX_POLL_INTERVAL_MS = 1500;
@@ -56,6 +65,7 @@ function App() {
   const [activeConversationId, setActiveConversationId] = useState(
     () => readLocation().conversationId
   );
+  const [view, setView] = useState(() => viewFromPath(window.location.pathname));
   const [messages, setMessages] = useState([]);
   const [input, setInput] = useState('');
   const [streaming, setStreaming] = useState(false);
@@ -118,8 +128,9 @@ function App() {
         setActiveConversationId(null);
         setActiveDocumentId(null);
         setError(null);
+        setView('chat');
         replaceLocation('/');
-        setAuthNotice(reason === 'expired' ? 'Your session expired. Sign in again.' : '');
+        setAuthNotice(reason === 'expired' ? '登录状态已过期，请重新登录。' : '');
       }),
     []
   );
@@ -154,7 +165,7 @@ function App() {
           if (openError && openError.response && openError.response.status === 404) {
             setActiveConversationId(null);
             setMessages([]);
-            setError({ message: 'That conversation is no longer available.' });
+            setError({ message: '该会话已不存在。' });
             replaceLocation(buildChatUrl({ documentId: target.documentId }));
           } else if (getAccessToken()) {
             setError({ message: apiErrorMessage(openError) });
@@ -176,13 +187,14 @@ function App() {
 
   // Keep the address bar in step with the open thread. `replaceState` keeps the
   // history readable: only explicit navigation (opening a conversation or New
-  // Chat) adds an entry.
+  // Chat) adds an entry. Knowledge and quiz pages own their URL.
   useEffect(() => {
     if (!session) return;
+    if (view !== 'chat') return;
     replaceLocation(
       buildChatUrl({ conversationId: activeConversationId, documentId: activeDocumentId })
     );
-  }, [session, activeConversationId, activeDocumentId]);
+  }, [session, view, activeConversationId, activeDocumentId]);
 
   useEffect(() => {
     const node = endRef.current;
@@ -259,16 +271,16 @@ function App() {
             patchMessage(assistantKey, { sources: data.sources || [] });
           } else if (event === 'token') {
             appendToken(assistantKey, data.text || '');
-          } else if (event === 'error') {
+          } else           if (event === 'error') {
             patchMessage(assistantKey, {
               status: 'error',
-              error: data.message || 'The answer could not be generated.',
+              error: data.message || '回答生成失败。',
             });
           } else if (event === 'close') {
             const complete = data.finish_reason === 'complete';
             patchMessage(assistantKey, {
               status: complete ? 'done' : 'error',
-              error: complete ? undefined : 'The answer could not be completed.',
+              error: complete ? undefined : '回答未能完成。',
               messageId: data.message_id,
             });
           }
@@ -319,6 +331,7 @@ function App() {
     setMessages([]);
     setActiveConversationId(null);
     setError(null);
+    setView('chat');
     pushLocation(buildChatUrl({ documentId: activeDocumentId }));
   };
 
@@ -330,6 +343,7 @@ function App() {
     setActiveConversationId(null);
     setMessages([]);
     setError(null);
+    setView('chat');
   };
 
   const openConversation = useCallback(
@@ -353,7 +367,7 @@ function App() {
         if (openError && openError.response && openError.response.status === 404) {
           setActiveConversationId(null);
           setMessages([]);
-          setError({ message: 'That conversation is no longer available.' });
+          setError({ message: '该会话已不存在。' });
         } else {
           setError({ message: apiErrorMessage(openError) });
         }
@@ -369,6 +383,7 @@ function App() {
     if (!session) return undefined;
     const handlePopState = () => {
       const { conversationId, documentId } = readLocation();
+      setView(viewFromPath(window.location.pathname));
       setActiveDocumentId(documentId);
       if (!conversationId) {
         setActiveConversationId(null);
@@ -381,11 +396,21 @@ function App() {
     return () => window.removeEventListener('popstate', handlePopState);
   }, [session, activeConversationId, openConversation]);
 
+  const navigate = useCallback(
+    (nextView) => {
+      if (nextView === view) return;
+      setView(nextView);
+      setError(null);
+      pushLocation(buildViewUrl(nextView, { documentId: activeDocumentId }));
+    },
+    [view, activeDocumentId]
+  );
+
   const handleUpload = async (file) => {
     if (!file) return;
     const extension = `.${file.name.split('.').pop().toLowerCase()}`;
     if (!ALLOWED_EXTENSIONS.includes(extension)) {
-      setError({ message: 'Please upload a PDF or DOCX file.' });
+      setError({ message: '请上传 PDF、Word 或 PPT 文件。' });
       return;
     }
 
@@ -403,7 +428,7 @@ function App() {
       if (getAccessToken()) {
         setError({
           message: apiErrorMessage(uploadError, {
-            timeoutMessage: 'Upload timeout - file might be too large. Please try a smaller file.',
+            timeoutMessage: '上传超时——文件可能过大，请尝试更小的文件。',
           }),
         });
       }
@@ -447,7 +472,7 @@ function App() {
   }, [session, processingIds, indexPollAttempts, refreshDocuments]);
 
   const handleDeleteDocument = async (document) => {
-    if (!window.confirm(`Delete "${document.filename}"? This cannot be undone.`)) return;
+    if (!window.confirm(`确定删除“${document.filename}”？此操作无法撤销。`)) return;
     setBusyDocumentId(document.id);
     setError(null);
     try {
@@ -490,7 +515,7 @@ function App() {
   };
 
   const handleDeleteConversation = async (conversation) => {
-    if (!window.confirm(`Delete "${conversation.title}"? This cannot be undone.`)) return;
+    if (!window.confirm(`确定删除“${conversation.title}”？此操作无法撤销。`)) return;
     setError(null);
     try {
       await deleteConversation(conversation.id);
@@ -548,6 +573,7 @@ function App() {
     <div className="app">
       <Sidebar
         session={session}
+        view={view}
         documents={documents}
         conversations={conversations}
         activeDocumentId={activeDocumentId}
@@ -564,6 +590,7 @@ function App() {
         }
         loadingMore={loadingMore}
         fileInputRef={uploadInputRef}
+        onNavigate={navigate}
         onNewChat={startNewChat}
         onUpload={handleUpload}
         onSelectDocument={selectDocument}
@@ -579,43 +606,49 @@ function App() {
         onSignOut={signOut}
       />
 
-      <div className="main-container">
-        {error ? (
-          <div className="banner banner-error" role="alert">
-            <span>{error.message}</span>
-            <button
-              type="button"
-              className="icon-button"
-              aria-label="Dismiss error"
-              onClick={() => setError(null)}
-            >
-              ×
-            </button>
-          </div>
-        ) : null}
+      {view === 'knowledge' ? (
+        <KnowledgeView onDocumentsChanged={refreshDocuments} />
+      ) : view === 'quiz' ? (
+        <QuizView />
+      ) : (
+        <div className="main-container">
+          {error ? (
+            <div className="banner banner-error" role="alert">
+              <span>{error.message}</span>
+              <button
+                type="button"
+                className="icon-button"
+                aria-label="关闭错误提示"
+                onClick={() => setError(null)}
+              >
+                ×
+              </button>
+            </div>
+          ) : null}
 
-        <MessageList
-          messages={messages}
-          onRetry={retry}
-          onUploadClick={() => uploadInputRef.current && uploadInputRef.current.click()}
-          loading={loadingConversation}
-          endRef={endRef}
-        />
+          <MessageList
+            messages={messages}
+            onRetry={retry}
+            onUploadClick={() => uploadInputRef.current && uploadInputRef.current.click()}
+            loading={loadingConversation}
+            endRef={endRef}
+          />
 
-        <Composer
-          value={input}
-          onChange={setInput}
-          onSend={() => send(input)}
-          onCancel={cancel}
-          streaming={streaming}
-          disabled={loadingConversation || activeDocumentIndexing}
-          placeholder={
-            activeDocumentIndexing
-              ? 'Indexing this document…'
-              : 'Message Document Chatbot...'
-          }
-        />
-      </div>
+          <Composer
+            value={input}
+            onChange={setInput}
+            onSend={() => send(input)}
+            onCancel={cancel}
+            streaming={streaming}
+            disabled={loadingConversation || activeDocumentIndexing}
+            placeholder={
+              activeDocumentIndexing
+                ? '正在索引该文档，请稍候…'
+                : '输入消息，询问文档内容…'
+            }
+          />
+        </div>
+      )}
     </div>
   );
 }

@@ -1,7 +1,7 @@
 from datetime import datetime
 from typing import Literal
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 
 class RegisterRequest(BaseModel):
@@ -139,6 +139,7 @@ class UploadResponse(BaseModel):
 class DocumentResponse(BaseModel):
     id: str
     filename: str
+    file_type: str = ""
     status: str
     file_size_bytes: int
     page_count: int
@@ -154,4 +155,74 @@ class DocumentListResponse(BaseModel):
     total: int = 0
     page: int = 1
     page_size: int = 20
+
+
+class DocumentStatsResponse(BaseModel):
+    """Knowledge base counters for the management page."""
+
+    total: int = 0
+    ready: int = 0
+    processing: int = 0
+    failed: int = 0
+    total_size_bytes: int = 0
+    total_pages: int = 0
+    total_chunks: int = 0
+    by_type: dict[str, int] = Field(default_factory=dict)
+
+
+class DocumentPreviewPage(BaseModel):
+    page_number: int | None = None
+    text: str
+
+
+class DocumentPreviewResponse(BaseModel):
+    """Extracted text for the first pages of one document."""
+
+    document_id: str
+    filename: str
+    page_count: int
+    pages: list[DocumentPreviewPage] = Field(default_factory=list)
+    truncated: bool = False
+
+
+class QuizGenerateRequest(BaseModel):
+    """Ask for a quiz built from one document or the whole knowledge base."""
+
+    document_id: str | None = None
+    count: int = Field(default=5, ge=1, le=20)
+    difficulty: Literal["easy", "medium", "hard"] = "medium"
+
+
+class QuizQuestion(BaseModel):
+    """One multiple-choice question with exactly four options."""
+
+    question: str = Field(min_length=1)
+    options: list[str] = Field(min_length=4, max_length=4)
+    answer_index: int = Field(ge=0)
+    explanation: str = ""
+    source_document: str | None = None
+    source_page: int | None = None
+
+    @field_validator("options")
+    @classmethod
+    def options_must_be_distinct(cls, value: list[str]) -> list[str]:
+        cleaned = [option.strip() for option in value]
+        if any(not option for option in cleaned):
+            raise ValueError("Each option needs text.")
+        if len(set(cleaned)) != len(cleaned):
+            raise ValueError("Options must be distinct.")
+        return cleaned
+
+    @model_validator(mode="after")
+    def answer_inside_options(self) -> "QuizQuestion":
+        if self.answer_index >= len(self.options):
+            raise ValueError("answer_index is outside the option range.")
+        return self
+
+
+class QuizResponse(BaseModel):
+    questions: list[QuizQuestion] = Field(default_factory=list)
+    source_documents: list[str] = Field(default_factory=list)
+    generated_by: Literal["llm", "fallback"] = "fallback"
+    message: str = ""
 

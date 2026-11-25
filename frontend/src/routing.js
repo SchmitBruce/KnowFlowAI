@@ -3,6 +3,23 @@
 // source of truth for what a conversation contains.
 
 export const CHAT_PATH = '/chat/';
+export const KNOWLEDGE_PATH = '/knowledge';
+export const QUIZ_PATH = '/quiz';
+
+export function viewFromPath(pathname) {
+  if (typeof pathname !== 'string') return 'chat';
+  if (pathname.startsWith(KNOWLEDGE_PATH)) return 'knowledge';
+  if (pathname.startsWith(QUIZ_PATH)) return 'quiz';
+  return 'chat';
+}
+
+/** Build the URL for a top-level view, keeping the selected document in `?doc=`. */
+export function buildViewUrl(view, { documentId } = {}) {
+  const path =
+    view === 'knowledge' ? KNOWLEDGE_PATH : view === 'quiz' ? QUIZ_PATH : '/';
+  const query = documentId ? `?doc=${encodeURIComponent(documentId)}` : '';
+  return `${path}${query}`;
+}
 
 function safeDecode(value) {
   try {

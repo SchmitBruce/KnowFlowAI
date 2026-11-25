@@ -159,12 +159,12 @@ describe('error messages', () => {
   it('explains sign-in failures by status', () => {
     const auth = freshAuth();
 
-    expect(auth.authErrorMessage(httpError(401))).toBe('Incorrect email or password.');
-    expect(auth.authErrorMessage(httpError(409))).toContain('already registered');
-    expect(auth.authErrorMessage(httpError(429))).toContain('Too many attempts');
-    expect(auth.authErrorMessage(httpError(503))).toContain('not configured');
-    expect(auth.authErrorMessage(httpError(422, { detail: 'A valid email address is required.' }))).toBe(
-      'A valid email address is required.'
+    expect(auth.authErrorMessage(httpError(401))).toBe('邮箱或密码不正确。');
+    expect(auth.authErrorMessage(httpError(409))).toContain('已注册');
+    expect(auth.authErrorMessage(httpError(429))).toContain('尝试次数过多');
+    expect(auth.authErrorMessage(httpError(503))).toContain('未配置登录服务');
+    expect(auth.authErrorMessage(httpError(422, { detail: '邮箱格式不正确。' }))).toBe(
+      '邮箱格式不正确。'
     );
   });
 
@@ -173,19 +173,19 @@ describe('error messages', () => {
     const error = new Error('Network Error');
     error.request = {};
 
-    expect(auth.authErrorMessage(error)).toContain('Cannot connect to the API');
-    expect(auth.apiErrorMessage(error)).toContain('Cannot connect to the API');
+    expect(auth.authErrorMessage(error)).toContain('无法连接到服务端');
+    expect(auth.apiErrorMessage(error)).toContain('无法连接到服务端');
   });
 
   it('separates an expired session from bad credentials', () => {
     const auth = freshAuth();
 
-    expect(auth.apiErrorMessage(httpError(401))).toContain('session expired');
-    expect(auth.apiErrorMessage(httpError(415, { detail: 'Unsupported file type.' }))).toBe(
-      'Unsupported file type.'
+    expect(auth.apiErrorMessage(httpError(401))).toContain('登录状态已过期');
+    expect(auth.apiErrorMessage(httpError(415, { detail: '暂不支持该文件类型。' }))).toBe(
+      '暂不支持该文件类型。'
     );
     expect(
-      auth.apiErrorMessage({ code: 'ECONNABORTED' }, { timeoutMessage: 'Upload timeout.' })
-    ).toBe('Upload timeout.');
+      auth.apiErrorMessage({ code: 'ECONNABORTED' }, { timeoutMessage: '上传超时。' })
+    ).toBe('上传超时。');
   });
 });

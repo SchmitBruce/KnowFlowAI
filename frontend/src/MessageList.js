@@ -33,9 +33,9 @@ function SourceChips({ sources }) {
         >
           <summary>
             <span className="source-index">[{index + 1}]</span>
-            <span className="source-name">{source.document_name || 'Unknown document'}</span>
+            <span className="source-name">{source.document_name || '未知文档'}</span>
             {typeof source.page === 'number' ? (
-              <span className="source-page">p. {source.page}</span>
+              <span className="source-page">第 {source.page} 页</span>
             ) : null}
           </summary>
           {source.text_snippet ? <p className="source-snippet">{source.text_snippet}</p> : null}
@@ -49,12 +49,12 @@ function Welcome({ onUploadClick }) {
   return (
     <div className="welcome-screen">
       <div className="welcome-content">
-        <h1>Document Chatbot</h1>
-        <p>Upload a document and ask questions about it</p>
+        <h1>文档知识问答</h1>
+        <p>上传文档后，就可以针对它的内容提问</p>
         <div className="suggestions">
           <button type="button" className="suggestion-card" onClick={onUploadClick}>
             <span aria-hidden="true">📄</span>
-            <span>Upload a document</span>
+            <span>上传一份文档</span>
           </button>
         </div>
       </div>
@@ -73,8 +73,8 @@ function LoadingConversation() {
   return (
     <div className="welcome-screen">
       <div className="welcome-content" role="status">
-        <h1>Loading conversation…</h1>
-        <div className="typing-indicator" aria-label="Loading the conversation">
+        <h1>正在加载会话…</h1>
+        <div className="typing-indicator" aria-label="正在加载会话">
           <span />
           <span />
           <span />
@@ -106,7 +106,7 @@ function MessageList({ messages, onRetry, onUploadClick, endRef, loading }) {
                     <Markdown>{message.content}</Markdown>
                   </div>
                 ) : message.status === 'streaming' ? (
-                  <div className="typing-indicator" aria-label="Generating an answer">
+                  <div className="typing-indicator" aria-label="正在生成回答">
                     <span />
                     <span />
                     <span />
@@ -120,21 +120,21 @@ function MessageList({ messages, onRetry, onUploadClick, endRef, loading }) {
                 {message.status === 'cancelled' ? (
                   <p className="message-note">
                     {message.content
-                      ? 'Generation stopped. The partial answer was saved.'
-                      : 'Generation stopped before any text arrived.'}
+                      ? '已停止生成，部分回答已保存。'
+                      : '尚未生成任何内容就停止了。'}
                   </p>
                 ) : null}
 
                 {message.status === 'error' ? (
                   <div className="message-error" role="alert">
-                    <span>{message.error || 'The answer could not be completed.'}</span>
+                    <span>{message.error || '回答未能完成。'}</span>
                     {message.question ? (
                       <button
                         type="button"
                         className="inline-button"
                         onClick={() => onRetry(message.question)}
                       >
-                        Retry
+                        重试
                       </button>
                     ) : null}
                   </div>

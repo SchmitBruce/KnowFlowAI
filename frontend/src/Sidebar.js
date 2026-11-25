@@ -1,10 +1,29 @@
 import React, { useState } from 'react';
+import { STATUS_LABELS } from './labels';
 
-const STATUS_LABELS = {
-  ready: 'Ready',
-  processing: 'Indexing',
-  failed: 'Failed',
-};
+function NavSection({ view, onNavigate, busy }) {
+  const items = [
+    { key: 'chat', label: '对话问答' },
+    { key: 'knowledge', label: '知识库' },
+    { key: 'quiz', label: '智能出题' },
+  ];
+  return (
+    <nav className="sidebar-nav" aria-label="页面导航">
+      {items.map((item) => (
+        <button
+          key={item.key}
+          type="button"
+          className={`nav-link${view === item.key ? ' is-active' : ''}`}
+          aria-current={view === item.key ? 'page' : undefined}
+          disabled={busy && view !== item.key}
+          onClick={() => onNavigate(item.key)}
+        >
+          {item.label}
+        </button>
+      ))}
+    </nav>
+  );
+}
 
 function DocumentRow({
   document,
@@ -41,8 +60,8 @@ function DocumentRow({
         <button
           type="button"
           className="icon-button"
-          aria-label={`Reindex ${document.filename}`}
-          title="Reindex"
+          aria-label={`重新索引 ${document.filename}`}
+          title="重新索引"
           disabled={busy}
           onClick={() => onReindex(document.id)}
         >
@@ -51,8 +70,8 @@ function DocumentRow({
         <button
           type="button"
           className="icon-button danger"
-          aria-label={`Delete ${document.filename}`}
-          title="Delete"
+          aria-label={`删除 ${document.filename}`}
+          title="删除"
           disabled={busy}
           onClick={() => onDelete(document)}
         >
@@ -81,7 +100,7 @@ function ConversationRow({
         <input
           className="rename-input"
           value={draft}
-          aria-label={`Rename ${conversation.title}`}
+          aria-label={`重命名 ${conversation.title}`}
           onChange={(event) => onDraftChange(event.target.value)}
           onKeyDown={(event) => {
             if (event.key === 'Enter') {
@@ -95,10 +114,10 @@ function ConversationRow({
           autoFocus
         />
         <span className="row-actions">
-          <button type="button" className="icon-button" aria-label="Save title" onClick={onCommitRename}>
+          <button type="button" className="icon-button" aria-label="保存标题" onClick={onCommitRename}>
             ✓
           </button>
-          <button type="button" className="icon-button" aria-label="Cancel rename" onClick={onCancelRename}>
+          <button type="button" className="icon-button" aria-label="取消重命名" onClick={onCancelRename}>
             ×
           </button>
         </span>
@@ -125,8 +144,8 @@ function ConversationRow({
         <button
           type="button"
           className="icon-button"
-          aria-label={`Rename ${conversation.title}`}
-          title="Rename"
+          aria-label={`重命名 ${conversation.title}`}
+          title="重命名"
           onClick={() => onStartRename(conversation)}
         >
           ✎
@@ -134,8 +153,8 @@ function ConversationRow({
         <button
           type="button"
           className="icon-button danger"
-          aria-label={`Delete ${conversation.title}`}
-          title="Delete"
+          aria-label={`删除 ${conversation.title}`}
+          title="删除"
           onClick={() => onDelete(conversation)}
         >
           ×
@@ -148,13 +167,14 @@ function ConversationRow({
 function LoadMoreButton({ label, loading, onClick }) {
   return (
     <button type="button" className="load-more-btn" onClick={onClick} disabled={loading}>
-      {loading ? 'Loading…' : label}
+      {loading ? '加载中…' : label}
     </button>
   );
 }
 
 function Sidebar({
   session,
+  view,
   documents,
   conversations,
   activeDocumentId,
@@ -165,6 +185,7 @@ function Sidebar({
   hasMoreDocuments,
   hasMoreConversations,
   loadingMore,
+  onNavigate,
   onNewChat,
   onUpload,
   onSelectDocument,
@@ -198,20 +219,24 @@ function Sidebar({
   return (
     <aside className="sidebar">
       <div className="sidebar-header">
+        <div className="brand">
+          <span className="brand-name">知识问答助手</span>
+        </div>
+        <NavSection view={view} onNavigate={onNavigate} busy={busy} />
         <button type="button" className="new-chat-btn" onClick={onNewChat} disabled={busy}>
-          <span aria-hidden="true">+</span> New Chat
+          <span aria-hidden="true">+</span> 新建对话
         </button>
       </div>
 
       <div className="sidebar-scroll">
         <section className="sidebar-section" aria-labelledby="documents-heading">
           <h2 id="documents-heading" className="sidebar-heading">
-            Documents
+            文档
           </h2>
           <input
             type="file"
             ref={fileInputRef}
-            accept=".pdf,.docx"
+            accept=".pdf,.docx,.pptx"
             className="visually-hidden"
             id="file-upload"
             onChange={(event) => {
@@ -226,10 +251,10 @@ function Sidebar({
             onClick={() => fileInputRef.current && fileInputRef.current.click()}
             disabled={uploading || busy}
           >
-            {uploading ? 'Uploading…' : 'Upload PDF or DOCX'}
+            {uploading ? '上传中…' : '上传 PDF / Word / PPT'}
           </button>
           {documents.length === 0 ? (
-            <p className="sidebar-empty">No documents yet.</p>
+            <p className="sidebar-empty">暂无文档。</p>
           ) : (
             <>
               <ul className="sidebar-list">
@@ -247,7 +272,7 @@ function Sidebar({
               </ul>
               {hasMoreDocuments ? (
                 <LoadMoreButton
-                  label="Load more documents"
+                  label="加载更多文档"
                   loading={loadingMore === 'documents'}
                   onClick={onLoadMoreDocuments}
                 />
@@ -258,10 +283,10 @@ function Sidebar({
 
         <section className="sidebar-section" aria-labelledby="conversations-heading">
           <h2 id="conversations-heading" className="sidebar-heading">
-            Conversations
+            会话
           </h2>
           {conversations.length === 0 ? (
-            <p className="sidebar-empty">No conversations yet.</p>
+            <p className="sidebar-empty">暂无会话。</p>
           ) : (
             <>
               <ul className="sidebar-list">
@@ -286,7 +311,7 @@ function Sidebar({
               </ul>
               {hasMoreConversations ? (
                 <LoadMoreButton
-                  label="Load more conversations"
+                  label="加载更多会话"
                   loading={loadingMore === 'conversations'}
                   onClick={onLoadMoreConversations}
                 />
@@ -301,7 +326,7 @@ function Sidebar({
           {session.user.email}
         </span>
         <button type="button" className="sign-out-btn" onClick={onSignOut}>
-          Sign out
+          退出登录
         </button>
       </div>
     </aside>

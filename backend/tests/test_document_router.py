@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import io
 from collections.abc import Iterator
 from pathlib import Path
 
@@ -197,7 +198,7 @@ def test_upload_rejects_unknown_extension(api) -> None:
     )
 
     assert response.status_code == 400
-    assert "Unsupported file type" in response.json()["detail"]
+    assert "不支持的文件类型" in response.json()["detail"]
     assert client.get("/api/documents").json()["total"] == 0
 
 
@@ -224,7 +225,7 @@ def test_upload_rejects_forged_content_signature(api) -> None:
     )
 
     assert response.status_code == 415
-    assert "does not match" in response.json()["detail"]
+    assert "文件类型与文件内容不一致" in response.json()["detail"]
     assert not processor.indexed
     assert not upload_dir.exists() or list(upload_dir.iterdir()) == []
 
@@ -273,7 +274,7 @@ def test_upload_marks_record_failed_when_file_is_too_large(api) -> None:
     records = client.get("/api/documents").json()["documents"]
     assert len(records) == 1
     assert records[0]["status"] == "failed"
-    assert "too large" in (records[0]["error_message"] or "").lower()
+    assert "超过大小限制" in (records[0]["error_message"] or "")
     assert list(upload_dir.iterdir()) == []
 
 
@@ -336,7 +337,7 @@ def test_reindex_reports_missing_file(api) -> None:
     assert response.status_code == 409
     record = client.get(f"/api/documents/{document_id}").json()
     assert record["status"] == "failed"
-    assert "missing" in (record["error_message"] or "")
+    assert "已丢失" in (record["error_message"] or "")
 
 
 def test_upload_answers_before_indexing_runs(api, monkeypatch) -> None:
@@ -366,7 +367,7 @@ def test_reindex_is_rejected_while_indexing(api, monkeypatch) -> None:
     response = client.post(f"/api/documents/{document_id}/reindex")
 
     assert response.status_code == 409
-    assert "already being indexed" in response.json()["detail"]
+    assert "正在索引中" in response.json()["detail"]
 
 
 def test_delete_is_rejected_while_indexing(api, monkeypatch) -> None:
@@ -378,7 +379,7 @@ def test_delete_is_rejected_while_indexing(api, monkeypatch) -> None:
     response = client.delete(f"/api/documents/{document_id}")
 
     assert response.status_code == 409
-    assert "still being indexed" in response.json()["detail"]
+    assert "仍在索引中" in response.json()["detail"]
     assert client.get(f"/api/documents/{document_id}").json()["status"] == "processing"
 
 
@@ -399,7 +400,7 @@ def test_upload_reports_503_when_the_queue_is_shut_down(api, monkeypatch) -> Non
     assert response.status_code == 503
     record = client.get("/api/documents").json()["documents"][0]
     assert record["status"] == "failed"
-    assert "unavailable" in (record["error_message"] or "").lower()
+    assert "暂不可用" in (record["error_message"] or "")
 
 
 def test_unknown_document_returns_404(api) -> None:
@@ -435,3 +436,166 @@ def test_user_cannot_access_another_users_document(api) -> None:
     assert detail.status_code == 404
     assert delete.status_code == 404
     assert reindex.status_code == 404
+
+
+# --- knowledge base management additions (search, stats, preview, PPTX) ---
+
+
+def _docx_bytes(*paragraphs: str) -> bytes:
+    docx = pytest.importorskip("docx")
+    buffer = io.BytesIO()
+    document = docx.Document()
+    for paragraph in paragraphs:
+        document.add_paragraph(paragraph)
+    document.save(buffer)
+    return buffer.getvalue()
+
+
+def _pptx_bytes(*slides: list[str]) -> bytes:
+    pptx = pytest.importorskip("pptx")
+    from pptx.util import Inches
+
+    buffer = io.BytesIO()
+    presentation = pptx.Presentation()
+    for lines in slides:
+        slide = presentation.slides.add_slide(presentation.slide_layouts[6])
+        if lines:
+            frame = slide.shapes.add_textbox(
+                Inches(1), Inches(1), Inches(6), Inches(4)
+            ).text_frame
+            frame.text = lines[0]
+            for line in lines[1:]:
+                frame.add_paragraph().text = line
+    presentation.save(buffer)
+    return buffer.getvalue()
+
+
+def _upload_bytes(client: TestClient, name: str, data: bytes, mime: str) -> dict:
+    response = client.post(
+        "/api/documents/upload",
+        files={"file": (name, data, mime)},
+    )
+    assert response.status_code == 202, response.text
+    return response.json()
+
+
+DOCX_MIME = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+PPTX_MIME = "application/vnd.openxmlformats-officedocument.presentationml.presentation"
+
+
+def test_upload_accepts_pptx_and_reports_its_type(api) -> None:
+    client, processor, _, upload_dir = api
+
+    payload = _upload_bytes(
+        client,
+        "deck.pptx",
+        _pptx_bytes(["季度回顾", "收入增长"]),
+        PPTX_MIME,
+    )
+
+    assert payload["status"] == "ready"
+    assert processor.indexed[0][1] == "deck.pptx"
+    record = client.get(f"/api/documents/{payload['document_id']}").json()
+    assert record["file_type"] == "pptx"
+    assert list(upload_dir.iterdir())
+
+
+def test_upload_rejects_legacy_ppt_with_a_conversion_hint(api) -> None:
+    client, _, _, _ = api
+
+    response = client.post(
+        "/api/documents/upload",
+        files={"file": ("old.ppt", b"PK\x03\x04 fake", PPTX_MIME)},
+    )
+
+    assert response.status_code == 415
+    assert "另存为 .pptx" in response.json()["detail"]
+
+
+def test_list_documents_filters_by_query_and_file_type(api) -> None:
+    client, _, _, _ = api
+    _upload(client, "policy.pdf")
+    _upload_bytes(client, "handbook.docx", _docx_bytes("员工手册"), DOCX_MIME)
+    _upload_bytes(client, "deck.pptx", _pptx_bytes(["第一页"]), PPTX_MIME)
+
+    by_query = client.get("/api/documents", params={"q": "policy"}).json()
+    assert [row["filename"] for row in by_query["documents"]] == ["policy.pdf"]
+
+    by_type = client.get("/api/documents", params={"file_type": "pptx"}).json()
+    assert [row["filename"] for row in by_type["documents"]] == ["deck.pptx"]
+
+    combined = client.get(
+        "/api/documents", params={"q": "deck", "file_type": "pdf"}
+    ).json()
+    assert combined["total"] == 0
+
+
+def test_document_stats_aggregate_the_knowledge_base(api) -> None:
+    client, _, _, _ = api
+    _upload(client, "policy.pdf")
+    _upload_bytes(client, "deck.pptx", _pptx_bytes(["第一页"]), PPTX_MIME)
+
+    stats = client.get("/api/documents/stats").json()
+
+    assert stats["total"] == 2
+    assert stats["ready"] == 2
+    assert stats["processing"] == 0
+    assert stats["failed"] == 0
+    assert stats["total_pages"] == 4  # the fake indexer reports 2 pages each
+    assert stats["total_chunks"] == 6
+    assert stats["by_type"] == {"pdf": 1, "pptx": 1}
+    assert stats["total_size_bytes"] > 0
+
+
+def test_document_stats_stay_scoped_to_the_owner(api) -> None:
+    client, _, _, _ = api
+    _upload(client, "policy.pdf")
+
+    session = next(app.dependency_overrides[get_db]())
+    other = User(email="intruder@example.com", password_hash="x", role="member")
+    session.add(other)
+    session.commit()
+    session.refresh(other)
+    owner = session.query(User).filter_by(email="owner@example.com").one()
+
+    app.dependency_overrides[get_current_user] = lambda: other
+    try:
+        stats = client.get("/api/documents/stats").json()
+        assert stats["total"] == 0
+    finally:
+        app.dependency_overrides[get_current_user] = lambda: owner
+
+
+def test_preview_returns_the_extracted_pages(api) -> None:
+    client, _, _, _ = api
+    payload = _upload_bytes(
+        client,
+        "handbook.docx",
+        _docx_bytes("第一章 总则", "留存期为七年。"),
+        DOCX_MIME,
+    )
+
+    preview = client.get(f"/api/documents/{payload['document_id']}/preview")
+
+    assert preview.status_code == 200
+    body = preview.json()
+    assert body["filename"] == "handbook.docx"
+    assert body["page_count"] == 1
+    assert body["truncated"] is False
+    assert any("留存期为七年" in page["text"] for page in body["pages"])
+
+
+def test_preview_of_an_unparsable_document_answers_409(api) -> None:
+    client, _, _, _ = api
+    payload = _upload(client, "policy.pdf")  # bytes are not a real PDF
+
+    preview = client.get(f"/api/documents/{payload['document_id']}/preview")
+
+    assert preview.status_code == 409
+    assert "解析失败" in preview.json()["detail"]
+
+
+def test_preview_of_an_unknown_document_answers_404(api) -> None:
+    client, _, _, _ = api
+
+    assert client.get("/api/documents/missing/preview").status_code == 404

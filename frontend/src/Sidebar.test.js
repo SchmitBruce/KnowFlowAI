@@ -58,8 +58,8 @@ describe('Sidebar documents', () => {
     setup();
 
     expect(screen.getByText('policy.pdf')).toBeInTheDocument();
-    expect(screen.getByText('Ready')).toBeInTheDocument();
-    expect(screen.getByText('Failed')).toBeInTheDocument();
+    expect(screen.getByText('已就绪')).toBeInTheDocument();
+    expect(screen.getByText('失败')).toBeInTheDocument();
     expect(screen.getByText('ada@example.com')).toBeInTheDocument();
   });
 
@@ -74,8 +74,8 @@ describe('Sidebar documents', () => {
   it('deletes and reindexes through the row actions', async () => {
     const { props } = setup();
 
-    await userEvent.click(screen.getByRole('button', { name: 'Delete policy.pdf' }));
-    await userEvent.click(screen.getByRole('button', { name: 'Reindex policy.pdf' }));
+    await userEvent.click(screen.getByRole('button', { name: '删除 policy.pdf' }));
+    await userEvent.click(screen.getByRole('button', { name: '重新索引 policy.pdf' }));
 
     expect(props.onDeleteDocument).toHaveBeenCalledWith(documents[0]);
     expect(props.onReindexDocument).toHaveBeenCalledWith('doc-1');
@@ -105,34 +105,34 @@ describe('Sidebar conversations', () => {
   it('renames a conversation with the keyboard', async () => {
     const { props } = setup();
 
-    await userEvent.click(screen.getByRole('button', { name: 'Rename Retention policy' }));
-    const input = screen.getByLabelText('Rename Retention policy');
+    await userEvent.click(screen.getByRole('button', { name: '重命名 Retention policy' }));
+    const input = screen.getByLabelText('重命名 Retention policy');
     await userEvent.clear(input);
     await userEvent.type(input, 'Retention review{Enter}');
 
     expect(props.onRenameConversation).toHaveBeenCalledWith('conv-1', 'Retention review');
     expect(
-      screen.queryByRole('textbox', { name: 'Rename Retention policy' })
+      screen.queryByRole('textbox', { name: '重命名 Retention policy' })
     ).not.toBeInTheDocument();
   });
 
   it('cancels a rename with Escape', async () => {
     const { props } = setup();
 
-    await userEvent.click(screen.getByRole('button', { name: 'Rename Retention policy' }));
-    await userEvent.type(screen.getByLabelText('Rename Retention policy'), 'ignored{Escape}');
+    await userEvent.click(screen.getByRole('button', { name: '重命名 Retention policy' }));
+    await userEvent.type(screen.getByLabelText('重命名 Retention policy'), 'ignored{Escape}');
 
     expect(props.onRenameConversation).not.toHaveBeenCalled();
     expect(
-      screen.queryByRole('textbox', { name: 'Rename Retention policy' })
+      screen.queryByRole('textbox', { name: '重命名 Retention policy' })
     ).not.toBeInTheDocument();
   });
 
   it('does not save an empty title', async () => {
     const { props } = setup();
 
-    await userEvent.click(screen.getByRole('button', { name: 'Rename Retention policy' }));
-    const input = screen.getByLabelText('Rename Retention policy');
+    await userEvent.click(screen.getByRole('button', { name: '重命名 Retention policy' }));
+    const input = screen.getByLabelText('重命名 Retention policy');
     await userEvent.clear(input);
     await userEvent.type(input, '   {Enter}');
 
@@ -142,7 +142,7 @@ describe('Sidebar conversations', () => {
   it('deletes a conversation from its row action', async () => {
     const { props } = setup();
 
-    await userEvent.click(screen.getByRole('button', { name: 'Delete Access review' }));
+    await userEvent.click(screen.getByRole('button', { name: '删除 Access review' }));
 
     expect(props.onDeleteConversation).toHaveBeenCalledWith(conversations[1]);
   });
@@ -150,8 +150,8 @@ describe('Sidebar conversations', () => {
   it('disables mutations while a stream is running', () => {
     setup({ busy: true });
 
-    expect(screen.getByRole('button', { name: /new chat/i })).toBeDisabled();
-    expect(screen.getByRole('button', { name: 'Delete policy.pdf' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: /新建对话/ })).toBeDisabled();
+    expect(screen.getByRole('button', { name: '删除 policy.pdf' })).toBeDisabled();
   });
 });
 
@@ -160,18 +160,18 @@ describe('Sidebar pagination', () => {
     setup();
 
     expect(
-      screen.queryByRole('button', { name: 'Load more documents' })
+      screen.queryByRole('button', { name: '加载更多文档' })
     ).not.toBeInTheDocument();
     expect(
-      screen.queryByRole('button', { name: 'Load more conversations' })
+      screen.queryByRole('button', { name: '加载更多会话' })
     ).not.toBeInTheDocument();
   });
 
   it('asks for the next page of both lists', async () => {
     const { props } = setup({ hasMoreDocuments: true, hasMoreConversations: true });
 
-    await userEvent.click(screen.getByRole('button', { name: 'Load more documents' }));
-    await userEvent.click(screen.getByRole('button', { name: 'Load more conversations' }));
+    await userEvent.click(screen.getByRole('button', { name: '加载更多文档' }));
+    await userEvent.click(screen.getByRole('button', { name: '加载更多会话' }));
 
     expect(props.onLoadMoreDocuments).toHaveBeenCalledTimes(1);
     expect(props.onLoadMoreConversations).toHaveBeenCalledTimes(1);
@@ -180,7 +180,7 @@ describe('Sidebar pagination', () => {
   it('disables the button while its page is loading', () => {
     setup({ hasMoreDocuments: true, loadingMore: 'documents' });
 
-    expect(screen.getByRole('button', { name: 'Loading…' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: '加载中…' })).toBeDisabled();
   });
 
   it('shows why a document failed to index', () => {

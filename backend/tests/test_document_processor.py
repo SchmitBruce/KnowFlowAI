@@ -68,7 +68,7 @@ def test_unsupported_suffix_raises_instead_of_indexing_empty_text(tmp_path: Path
     stray = tmp_path / "notes.txt"
     stray.write_text("hello", encoding="utf-8")
 
-    with pytest.raises(ValueError, match="Unsupported file type"):
+    with pytest.raises(ValueError, match="不支持的文件类型"):
         processor.process_document(stray, "notes.txt", owner_id=OWNER_ID)
 
 

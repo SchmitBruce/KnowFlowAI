@@ -27,19 +27,19 @@ function AuthPanel({ notice, onAuthenticated }) {
     setError('');
 
     if (!normalizedEmail) {
-      setError('Enter your email address.');
+      setError('请输入邮箱地址。');
       return;
     }
     if (isRegister && password.length < MIN_PASSWORD_LENGTH) {
-      setError(`Use a password of at least ${MIN_PASSWORD_LENGTH} characters.`);
+      setError(`密码至少需要 ${MIN_PASSWORD_LENGTH} 个字符。`);
       return;
     }
     if (!password) {
-      setError('Enter your password.');
+      setError('请输入密码。');
       return;
     }
     if (isRegister && password !== confirmation) {
-      setError('The two passwords do not match.');
+      setError('两次输入的密码不一致。');
       return;
     }
 
@@ -61,11 +61,11 @@ function AuthPanel({ notice, onAuthenticated }) {
   return (
     <div className="auth-screen">
       <form className="auth-card" onSubmit={handleSubmit} noValidate>
-        <h1 className="auth-title">Document Chatbot</h1>
+        <h1 className="auth-title">知识问答助手</h1>
         <p className="auth-subtitle">
           {isRegister
-            ? 'Create an account to upload documents and ask questions about them.'
-            : 'Sign in to upload documents and ask questions about them.'}
+            ? '注册账号后即可上传文档，并针对文档内容提问。'
+            : '登录后即可上传文档，并针对文档内容提问。'}
         </p>
 
         {notice ? (
@@ -80,7 +80,7 @@ function AuthPanel({ notice, onAuthenticated }) {
         ) : null}
 
         <div className="auth-field">
-          <label htmlFor="auth-email">Email</label>
+          <label htmlFor="auth-email">邮箱</label>
           <input
             id="auth-email"
             type="email"
@@ -93,7 +93,7 @@ function AuthPanel({ notice, onAuthenticated }) {
         </div>
 
         <div className="auth-field">
-          <label htmlFor="auth-password">Password</label>
+          <label htmlFor="auth-password">密码</label>
           <input
             id="auth-password"
             type="password"
@@ -104,13 +104,13 @@ function AuthPanel({ notice, onAuthenticated }) {
             required
           />
           {isRegister ? (
-            <p className="auth-hint">At least {MIN_PASSWORD_LENGTH} characters.</p>
+            <p className="auth-hint">至少 {MIN_PASSWORD_LENGTH} 个字符。</p>
           ) : null}
         </div>
 
         {isRegister ? (
           <div className="auth-field">
-            <label htmlFor="auth-confirmation">Confirm password</label>
+            <label htmlFor="auth-confirmation">确认密码</label>
             <input
               id="auth-confirmation"
               type="password"
@@ -124,13 +124,13 @@ function AuthPanel({ notice, onAuthenticated }) {
         ) : null}
 
         <button type="submit" className="auth-submit" disabled={pending}>
-          {pending ? 'Please wait…' : isRegister ? 'Create account' : 'Sign in'}
+          {pending ? '请稍候…' : isRegister ? '注册账号' : '登录'}
         </button>
 
         <p className="auth-switch">
-          {isRegister ? 'Already have an account?' : 'Need an account?'}{' '}
+          {isRegister ? '已有账号？' : '还没有账号？'}{' '}
           <button type="button" className="auth-link" onClick={switchMode} disabled={pending}>
-            {isRegister ? 'Sign in' : 'Create one'}
+            {isRegister ? '去登录' : '注册新账号'}
           </button>
         </p>
       </form>

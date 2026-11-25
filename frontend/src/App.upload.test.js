@@ -1,7 +1,7 @@
 import React from 'react';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import App from './App';
-import { listConversations, listDocuments, uploadDocument } from './data';
+import { getDocumentStats, listConversations, listDocuments, uploadDocument } from './data';
 
 jest.mock('./chatStream', () => ({ streamAnswer: jest.fn() }));
 jest.mock('./data', () => ({
@@ -13,6 +13,9 @@ jest.mock('./data', () => ({
   reindexDocument: jest.fn(),
   renameConversation: jest.fn(),
   deleteConversation: jest.fn(),
+  getDocumentStats: jest.fn(),
+  getDocumentPreview: jest.fn(),
+  generateQuiz: jest.fn(),
 }));
 
 const PROCESSING = {
@@ -30,7 +33,7 @@ const READY = { ...PROCESSING, status: 'ready', page_count: 3, chunk_count: 9 };
 const FAILED = {
   ...PROCESSING,
   status: 'failed',
-  error_message: 'The PDF file could not be parsed.',
+  error_message: 'PDF 文件解析失败，请确认文件未损坏。',
 };
 
 function signIn() {
@@ -43,7 +46,7 @@ function signIn() {
 
 async function renderAndUpload() {
   const view = render(<App />);
-  await screen.findByText('No documents yet.');
+  await screen.findByText('暂无文档。');
   const input = view.container.querySelector('input[type="file"]');
   await act(async () => {
     fireEvent.change(input, {
@@ -59,6 +62,16 @@ beforeEach(() => {
   window.localStorage.clear();
   window.history.replaceState({}, '', '/');
   listConversations.mockResolvedValue({ conversations: [], total: 0 });
+  getDocumentStats.mockResolvedValue({
+    total: 1,
+    ready: 1,
+    processing: 0,
+    failed: 0,
+    total_size_bytes: 1024,
+    total_pages: 1,
+    total_chunks: 2,
+    by_type: { pdf: 1 },
+  });
   uploadDocument.mockResolvedValue({
     document_id: 'doc-1',
     filename: 'policy.pdf',
@@ -82,13 +95,13 @@ describe('asynchronous indexing after an upload', () => {
 
       await renderAndUpload();
 
-      expect(await screen.findByText('Indexing')).toBeInTheDocument();
-      expect(screen.getByRole('textbox', { name: 'Message' })).toBeDisabled();
+      expect(await screen.findByText('索引中')).toBeInTheDocument();
+      expect(screen.getByRole('textbox', { name: '消息' })).toBeDisabled();
 
-      await waitFor(() => expect(screen.getByText('Ready')).toBeInTheDocument(), {
+      await waitFor(() => expect(screen.getByText('已就绪')).toBeInTheDocument(), {
         timeout: 5000,
       });
-      expect(screen.getByRole('textbox', { name: 'Message' })).not.toBeDisabled();
+      expect(screen.getByRole('textbox', { name: '消息' })).not.toBeDisabled();
     },
     10000
   );
@@ -106,13 +119,13 @@ describe('asynchronous indexing after an upload', () => {
 
       // The first poll is one interval away, so wait longer than findByText's
       // 1s default before asserting on the settled row.
-      await waitFor(() => expect(screen.getByText('Failed')).toBeInTheDocument(), {
+      await waitFor(() => expect(screen.getByText('失败')).toBeInTheDocument(), {
         timeout: 5000,
       });
       expect(
-        screen.getByText('The PDF file could not be parsed.')
+        screen.getByText('PDF 文件解析失败，请确认文件未损坏。')
       ).toBeInTheDocument();
-      expect(screen.getByRole('textbox', { name: 'Message' })).not.toBeDisabled();
+      expect(screen.getByRole('textbox', { name: '消息' })).not.toBeDisabled();
     },
     10000
   );

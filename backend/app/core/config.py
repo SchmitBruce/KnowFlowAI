@@ -93,6 +93,13 @@ class Settings(BaseSettings):
     source_snippet_chars: int = Field(default=280, ge=40, le=2000)
     chat_history_limit: int = Field(default=20, ge=2, le=100)
     llm_temperature: float = Field(default=0.7, ge=0, le=2)
+    # Quiz generation reads a fixed slice of the knowledge base instead of a
+    # semantic search: a quiz should cover the document, not repeat the one
+    # passage that happens to match the query.
+    quiz_context_chunks: int = Field(default=16, ge=1, le=60)
+    quiz_context_chars: int = Field(default=12000, ge=1000, le=60000)
+    quiz_temperature: float = Field(default=0.3, ge=0, le=2)
+    quiz_rate_limit_per_minute: int = Field(default=10, ge=1, le=120)
 
     @field_validator("log_level")
     @classmethod

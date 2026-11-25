@@ -11,7 +11,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Protocol
 
-NO_TEXT_MESSAGE = "The uploaded document contains no extractable text."
+NO_TEXT_MESSAGE = "文档中没有可提取的文字内容。"
 
 
 class DocumentParseError(ValueError):
@@ -42,8 +42,10 @@ class EmptyDocumentError(DocumentParseError):
 class PageText:
     """One page of extracted text.
 
-    ``page_number`` is ``None`` for formats without physical pagination such as
-    DOCX. Callers must treat that as unknown and never as page 1.
+    ``page_number`` is ``None`` only for formats that genuinely carry no
+    pagination, such as a Word document without a single explicit page break.
+    Callers must treat that as unknown and never as page 1. DOCX files that do
+    contain page breaks report the logical page number the break defines.
     """
 
     page_number: int | None

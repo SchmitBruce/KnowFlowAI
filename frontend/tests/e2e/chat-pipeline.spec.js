@@ -33,9 +33,9 @@ function sseBody(frames) {
  * document at `processing` for that many list reads, which is how the async
  * indexing path (ADR-005) is exercised.
  */
-async function stubApi(page, { streamFrames, streamStatus = 200, indexReads = 0 }) {
+async function stubApi(page, { streamFrames, streamStatus = 200, indexReads = 0, documents: withDocuments = false }) {
   const state = {
-    uploaded: false,
+    uploaded: withDocuments,
     documentReads: 0,
     conversations: [],
     conversation: null,
@@ -96,6 +96,58 @@ async function stubApi(page, { streamFrames, streamStatus = 200, indexReads = 0 
 
     if (pathname === '/api/chat/' && method === 'GET') {
       return json({ conversations: state.conversations, total: state.conversations.length });
+    }
+
+    if (pathname === '/api/documents/stats' && method === 'GET') {
+      return json({
+        total: state.uploaded ? 1 : 0,
+        ready: state.uploaded ? 1 : 0,
+        processing: 0,
+        failed: 0,
+        total_size_bytes: 2048,
+        total_pages: 2,
+        total_chunks: 4,
+        by_type: { pdf: state.uploaded ? 1 : 0 },
+      });
+    }
+
+    if (pathname === '/api/documents/doc-1/preview' && method === 'GET') {
+      return json({
+        document_id: DOCUMENT.id,
+        filename: DOCUMENT.filename,
+        page_count: 2,
+        truncated: false,
+        pages: [
+          { page_number: 1, text: '第一章 年假：员工每年享有 20 天年假。' },
+          { page_number: 2, text: '第二章 审计：日志保存七年。' },
+        ],
+      });
+    }
+
+    if (pathname === '/api/quiz/generate' && method === 'POST') {
+      return json({
+        questions: [
+          {
+            question: '员工每年有多少天年假？',
+            options: ['20 天', '10 天', '30 天', '7 天'],
+            answer_index: 0,
+            explanation: '员工手册写明每年 20 天。',
+            source_document: DOCUMENT.filename,
+            source_page: 1,
+          },
+          {
+            question: '审计日志保存多久？',
+            options: ['三年', '七年', '十年', '三十天'],
+            answer_index: 1,
+            explanation: '第二章写明日志保存七年。',
+            source_document: DOCUMENT.filename,
+            source_page: 2,
+          },
+        ],
+        source_documents: [DOCUMENT.filename],
+        generated_by: 'llm',
+        message: '',
+      });
     }
 
     if (pathname === '/api/chat/stream' && method === 'POST') {
@@ -167,12 +219,12 @@ async function stubApi(page, { streamFrames, streamStatus = 200, indexReads = 0 
 }
 
 async function signUp(page) {
-  await page.getByRole('button', { name: 'Create one' }).click();
-  await page.getByLabel('Email').fill(EMAIL);
-  await page.getByLabel('Password', { exact: true }).fill(PASSWORD);
-  await page.getByLabel('Confirm password').fill(PASSWORD);
-  await page.getByRole('button', { name: 'Create account' }).click();
-  await expect(page.getByRole('heading', { name: 'Documents' })).toBeVisible();
+  await page.getByRole('button', { name: '注册新账号' }).click();
+  await page.getByLabel('邮箱').fill(EMAIL);
+  await page.getByLabel('密码', { exact: true }).fill(PASSWORD);
+  await page.getByLabel('确认密码').fill(PASSWORD);
+  await page.getByRole('button', { name: '注册账号' }).click();
+  await expect(page.getByRole('heading', { name: '文档', exact: true })).toBeVisible();
 }
 
 async function uploadAndAsk(page, question) {
@@ -183,10 +235,10 @@ async function uploadAndAsk(page, question) {
   });
   await expect(page.locator('.row-title', { hasText: DOCUMENT.filename })).toBeVisible();
 
-  // `getByLabel('Message')` also matches the "Send message" button, so the role
+  // `getByLabel('消息')` also matches the "发送消息" button, so the role
   // is pinned here.
-  await page.getByRole('textbox', { name: 'Message' }).fill(question);
-  await page.getByRole('button', { name: 'Send message' }).click();
+  await page.getByRole('textbox', { name: '消息' }).fill(question);
+  await page.getByRole('button', { name: '发送消息' }).click();
 }
 
 test.beforeEach(async ({ page }) => {
@@ -228,7 +280,7 @@ test('register, upload, stream a Markdown answer and show citations', async ({ p
   await signUp(page);
 
   // The sidebar reflects an empty account before the upload.
-  await expect(page.getByText('No documents yet.')).toBeVisible();
+  await expect(page.getByText('暂无文档。')).toBeVisible();
 
   await uploadAndAsk(page, 'How much annual leave do I get?');
 
@@ -240,13 +292,13 @@ test('register, upload, stream a Markdown answer and show citations', async ({ p
   // The citation chip is a real disclosure widget with page and snippet.
   const chip = answer.locator('.source-chip').first();
   await expect(chip.locator('summary')).toContainText('handbook.pdf');
-  await expect(chip.locator('summary')).toContainText('p. 2');
+  await expect(chip.locator('summary')).toContainText('第 2 页');
   await chip.locator('summary').click();
   await expect(chip).toContainText('20 days of annual leave');
 
   // Streaming finished: the cursor and the stop button are gone.
   await expect(answer.locator('.stream-cursor')).toHaveCount(0);
-  await expect(page.getByRole('button', { name: 'Send message' })).toBeVisible();
+  await expect(page.getByRole('button', { name: '发送消息' })).toBeVisible();
 
   // The request carried the bearer token and the selected document id.
   expect(state.streamRequests).toHaveLength(1);
@@ -274,7 +326,7 @@ test('a failed stream surfaces an alert with a retry affordance', async ({ page 
   const alert = page.locator('.message-wrapper.assistant .message-error');
   await expect(alert).toBeVisible();
   await expect(alert).toHaveAttribute('role', 'alert');
-  await expect(alert.getByRole('button', { name: 'Retry' })).toBeEnabled();
+  await expect(alert.getByRole('button', { name: '重试' })).toBeEnabled();
 });
 
 test('an expired token during streaming returns the user to the sign-in screen', async ({ page }) => {
@@ -284,8 +336,8 @@ test('an expired token during streaming returns the user to the sign-in screen',
   await signUp(page);
   await uploadAndAsk(page, 'Anything at all?');
 
-  await expect(page.getByRole('button', { name: 'Sign in' })).toBeVisible();
-  await expect(page.getByRole('status')).toContainText('Your session expired');
+  await expect(page.getByRole('button', { name: '登录', exact: true })).toBeVisible();
+  await expect(page.getByRole('status')).toContainText('登录状态已过期');
 });
 
 test('an upload stays disabled until background indexing finishes', async ({ page }) => {
@@ -300,16 +352,16 @@ test('an upload stays disabled until background indexing finishes', async ({ pag
   });
 
   const row = page.locator('.sidebar-row', { hasText: DOCUMENT.filename });
-  await expect(row.locator('.row-meta')).toHaveText('Indexing');
-  await expect(page.getByRole('textbox', { name: 'Message' })).toBeDisabled();
-  await expect(page.getByRole('textbox', { name: 'Message' })).toHaveAttribute(
+  await expect(row.locator('.row-meta')).toHaveText('索引中');
+  await expect(page.getByRole('textbox', { name: '消息' })).toBeDisabled();
+  await expect(page.getByRole('textbox', { name: '消息' })).toHaveAttribute(
     'placeholder',
-    'Indexing this document…'
+    '正在索引该文档，请稍候…'
   );
 
   // The poll loop flips the row, and the composer comes back with it.
-  await expect(row.locator('.row-meta')).toHaveText('Ready', { timeout: 15_000 });
-  await expect(page.getByRole('textbox', { name: 'Message' })).toBeEnabled();
+  await expect(row.locator('.row-meta')).toHaveText('已就绪', { timeout: 15_000 });
+  await expect(page.getByRole('textbox', { name: '消息' })).toBeEnabled();
 });
 
 test('a conversation URL reopens the same thread after a reload', async ({ page }) => {
@@ -341,4 +393,55 @@ test('a conversation URL reopens the same thread after a reload', async ({ page 
       'section[aria-labelledby="conversations-heading"] .sidebar-row.is-active .row-title'
     )
   ).toHaveText('Leave policy');
+});
+
+test('the knowledge base page lists documents and previews the extracted text', async ({ page }) => {
+  await stubApi(page, { streamFrames: [], documents: true });
+
+  await page.goto('/knowledge');
+  await signUp(page);
+
+  await expect(page.getByRole('heading', { name: '知识库' })).toBeVisible();
+  await expect(page.locator('.document-table tbody .doc-name')).toHaveText(DOCUMENT.filename);
+  await expect(page.locator('.document-table tbody tr')).toHaveCount(1);
+
+  await page.getByRole('button', { name: '预览' }).first().click();
+  const dialog = page.getByRole('dialog');
+  await expect(dialog).toBeVisible();
+  await expect(dialog).toContainText('第一章 年假');
+  await expect(dialog).toContainText('第 1 页');
+
+  await page.getByRole('button', { name: '关闭预览' }).click();
+  await expect(dialog).toBeHidden();
+});
+
+test('the quiz page generates questions, grades answers and shows the score', async ({ page }) => {
+  await stubApi(page, { streamFrames: [], documents: true });
+
+  await page.goto('/quiz');
+  await signUp(page);
+
+  await expect(page.getByRole('heading', { name: '智能出题' })).toBeVisible();
+  await page.getByRole('button', { name: '开始出题' }).click();
+
+  const player = page.locator('.quiz-player');
+  await expect(player).toBeVisible();
+  await expect(player).toContainText('员工每年有多少天年假？');
+
+  // 第一题答对
+  await player.getByRole('button', { name: '选项 A：20 天' }).click();
+  await expect(player).toContainText('回答正确！');
+
+  await player.getByRole('button', { name: '下一题' }).click();
+
+  // 第二题答错：正确项和错选项同时给出反馈
+  await player.getByRole('button', { name: '选项 A：三年' }).click();
+  await expect(player).toContainText('回答错误。');
+  await expect(player.getByRole('button', { name: '选项 B：七年' })).toBeDisabled();
+
+  await player.getByRole('button', { name: '查看结果' }).click();
+
+  const summary = page.locator('.quiz-summary');
+  await expect(summary).toContainText('测验完成');
+  await expect(summary).toContainText('答对 1 / 2 题（50%）');
 });

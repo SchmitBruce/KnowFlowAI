@@ -20,8 +20,8 @@ describe('MessageList', () => {
   it('shows the welcome screen while the thread is empty', () => {
     render(<MessageList messages={[]} onRetry={jest.fn()} onUploadClick={jest.fn()} endRef={endRef} />);
 
-    expect(screen.getByRole('heading', { name: 'Document Chatbot' })).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: /upload a document/i })).toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: '文档知识问答' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /上传一份文档/ })).toBeInTheDocument();
   });
 
   it('does not offer the upload prompt while a conversation is loading', () => {
@@ -37,9 +37,9 @@ describe('MessageList', () => {
       />
     );
 
-    expect(screen.getByRole('status')).toHaveTextContent('Loading conversation…');
-    expect(screen.queryByRole('button', { name: /upload a document/i })).toBeNull();
-    expect(screen.queryByRole('heading', { name: 'Document Chatbot' })).toBeNull();
+    expect(screen.getByRole('status')).toHaveTextContent('正在加载会话…');
+    expect(screen.queryByRole('button', { name: /上传一份文档/ })).toBeNull();
+    expect(screen.queryByRole('heading', { name: '文档知识问答' })).toBeNull();
   });
 
   it('renders assistant markdown without injecting raw HTML', () => {
@@ -86,7 +86,7 @@ describe('MessageList', () => {
 
     expect(screen.getByText('[1]')).toBeInTheDocument();
     expect(screen.getByText('policy.pdf')).toBeInTheDocument();
-    expect(screen.getByText('p. 2')).toBeInTheDocument();
+    expect(screen.getByText('第 2 页')).toBeInTheDocument();
     expect(screen.getByText('Records are retained for seven years.')).toBeInTheDocument();
   });
 
@@ -101,7 +101,7 @@ describe('MessageList', () => {
             content: '',
             sources: [],
             status: 'error',
-            error: 'The answer could not be generated.',
+            error: '回答生成失败。',
             question: 'What is the retention period?',
           },
         ]}
@@ -111,8 +111,8 @@ describe('MessageList', () => {
       />
     );
 
-    expect(screen.getByRole('alert')).toHaveTextContent('The answer could not be generated.');
-    await userEvent.click(screen.getByRole('button', { name: 'Retry' }));
+    expect(screen.getByRole('alert')).toHaveTextContent('回答生成失败。');
+    await userEvent.click(screen.getByRole('button', { name: '重试' }));
     expect(onRetry).toHaveBeenCalledWith('What is the retention period?');
   });
 
@@ -126,6 +126,6 @@ describe('MessageList', () => {
       />
     );
 
-    expect(screen.getByText('Generation stopped. The partial answer was saved.')).toBeInTheDocument();
+    expect(screen.getByText('已停止生成，部分回答已保存。')).toBeInTheDocument();
   });
 });

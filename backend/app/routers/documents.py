@@ -1,6 +1,7 @@
 import logging
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Literal
 from uuid import uuid4
 
 from fastapi import APIRouter, Depends, File, HTTPException, Query, Response, UploadFile
@@ -11,7 +12,14 @@ from app.core.dependencies import get_current_user
 from app.core.rate_limit import enforce_rate_limit
 from app.db.database import get_db
 from app.db.models import Document, User
-from app.models.schemas import DocumentListResponse, DocumentResponse, UploadResponse
+from app.models.schemas import (
+    DocumentListResponse,
+    DocumentPreviewPage,
+    DocumentPreviewResponse,
+    DocumentResponse,
+    DocumentStatsResponse,
+    UploadResponse,
+)
 from app.parsers.base import (
     DocumentParseError,
     LegacyFormatError,
@@ -29,14 +37,18 @@ router = APIRouter()
 logger = logging.getLogger(__name__)
 
 UPLOAD_CHUNK_SIZE = 1024 * 1024
-UPLOAD_ERROR_DETAIL = "Unable to process the uploaded document."
-REINDEX_ERROR_DETAIL = "Unable to reindex the document."
-DOCUMENT_NOT_FOUND_DETAIL = "Document not found."
-MIME_CONTENT_MISMATCH_DETAIL = "The declared file type does not match the file content."
-QUEUE_UNAVAILABLE_DETAIL = "Indexing is unavailable; the server is shutting down."
-DOCUMENT_BUSY_DELETE_DETAIL = (
-    "This document is still being indexed. Try again in a moment."
-)
+UPLOAD_ERROR_DETAIL = "文件处理失败，请重试。"
+REINDEX_ERROR_DETAIL = "重建索引失败，请稍后重试。"
+DOCUMENT_NOT_FOUND_DETAIL = "未找到该文档。"
+MIME_CONTENT_MISMATCH_DETAIL = "文件类型与文件内容不一致。"
+QUEUE_UNAVAILABLE_DETAIL = "索引服务暂不可用，服务器正在关闭。"
+DOCUMENT_BUSY_DELETE_DETAIL = "该文档仍在索引中，请稍后再试。"
+DOCUMENT_PREVIEW_NOT_READY_DETAIL = "文档尚未完成索引，暂时无法预览。"
+DOCUMENT_FILE_MISSING_DETAIL = "原始文件已丢失，请重新上传。"
+UPLOAD_ACCEPTED_MESSAGE = "文档已接收，正在后台建立索引。"
+# A preview is a reading aid, not a download: cap the payload so opening a
+# 300-page PDF does not ship megabytes to the browser.
+PREVIEW_MAX_CHARS = 20_000
 
 
 @dataclass(frozen=True)
@@ -60,17 +72,23 @@ UPLOAD_FORMATS: dict[str, UploadFormat] = {
         ),
         signature=b"PK\x03\x04",
     ),
+    ".pptx": UploadFormat(
+        content_types=frozenset(
+            {"application/vnd.openxmlformats-officedocument.presentationml.presentation"}
+        ),
+        signature=b"PK\x03\x04",
+    ),
 }
 
 
 def _safe_filename(filename: str | None) -> str:
     if not filename:
-        raise HTTPException(status_code=400, detail="A filename is required.")
+        raise HTTPException(status_code=400, detail="缺少文件名。")
 
     normalized = filename.replace("\\", "/")
     safe_name = normalized.rsplit("/", maxsplit=1)[-1].strip()
     if not safe_name or safe_name in {".", ".."}:
-        raise HTTPException(status_code=400, detail="Invalid filename.")
+        raise HTTPException(status_code=400, detail="文件名不合法。")
     return safe_name
 
 
@@ -94,7 +112,7 @@ def _validate_upload_media_type(filename: str, content_type: str | None) -> None
     if upload_format is None or normalized_type not in upload_format.content_types:
         raise HTTPException(
             status_code=415,
-            detail="The declared file type is not allowed for this extension.",
+            detail="该扩展名不允许此文件类型。",
         )
 
 
@@ -112,7 +130,7 @@ def _write_limited_upload(
             if total_bytes > max_bytes:
                 raise HTTPException(
                     status_code=413,
-                    detail="Uploaded file is too large.",
+                    detail="文件超过大小限制。",
                 )
             if not signature_checked:
                 signature_checked = True
@@ -120,7 +138,7 @@ def _write_limited_upload(
                     raise HTTPException(status_code=415, detail=MIME_CONTENT_MISMATCH_DETAIL)
             buffer.write(chunk)
     if not signature_checked:
-        raise HTTPException(status_code=400, detail="Uploaded file is empty.")
+        raise HTTPException(status_code=400, detail="上传的文件为空。")
     return total_bytes
 
 
@@ -205,7 +223,7 @@ def upload_document(
     _enqueue_index(document.id, service, document)
     db.refresh(document)
     return UploadResponse(
-        message="Document accepted for indexing",
+        message=UPLOAD_ACCEPTED_MESSAGE,
         document_id=document.id,
         filename=safe_filename,
         status=document.status,
@@ -216,20 +234,43 @@ def upload_document(
 def list_documents(
     page: int = Query(default=1, ge=1),
     page_size: int = Query(default=20, ge=1, le=100),
+    q: str | None = Query(default=None, max_length=200),
+    file_type: Literal["pdf", "docx", "pptx"] | None = None,
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ) -> DocumentListResponse:
-    """Return every registered document, newest first."""
+    """Return the owner's documents, newest first, optionally filtered."""
     documents, total = DocumentService(db).list_documents(
         owner_id=current_user.id,
         page=page,
         page_size=page_size,
+        query=q,
+        file_type=file_type,
     )
     return DocumentListResponse(
         documents=[_to_response(document) for document in documents],
         total=total,
         page=page,
         page_size=page_size,
+    )
+
+
+@router.get("/stats", response_model=DocumentStatsResponse)
+def document_stats(
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> DocumentStatsResponse:
+    """Return the knowledge base counters shown above the document table."""
+    stats = DocumentService(db).document_stats(owner_id=current_user.id)
+    return DocumentStatsResponse(
+        total=stats.total,
+        ready=stats.ready,
+        processing=stats.processing,
+        failed=stats.failed,
+        total_size_bytes=stats.total_size_bytes,
+        total_pages=stats.total_pages,
+        total_chunks=stats.total_chunks,
+        by_type=stats.by_type,
     )
 
 
@@ -244,6 +285,8 @@ def list_documents_legacy(
     return list_documents(
         page=page,
         page_size=page_size,
+        q=None,
+        file_type=None,
         db=db,
         current_user=current_user,
     )
@@ -260,6 +303,64 @@ def get_document(
         return _to_response(document)
     except DocumentNotFoundError:
         raise HTTPException(status_code=404, detail=DOCUMENT_NOT_FOUND_DETAIL) from None
+
+
+@router.get("/{document_id}/preview", response_model=DocumentPreviewResponse)
+def preview_document(
+    document_id: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> DocumentPreviewResponse:
+    """Return the extracted text of the first pages of one document.
+
+    The parser runs on demand instead of being cached: a preview is an explicit
+    user action, and the file on disk is the same one the indexer read, so the
+    preview can never disagree with the indexed content.
+    """
+    try:
+        document = DocumentService(db).get_document(document_id, owner_id=current_user.id)
+    except DocumentNotFoundError:
+        raise HTTPException(status_code=404, detail=DOCUMENT_NOT_FOUND_DETAIL) from None
+
+    if document.status != "ready":
+        raise HTTPException(status_code=409, detail=DOCUMENT_PREVIEW_NOT_READY_DETAIL)
+
+    path = Path(document.file_path)
+    if not path.is_file():
+        raise HTTPException(status_code=409, detail=DOCUMENT_FILE_MISSING_DETAIL)
+
+    try:
+        parser = get_parser_registry().resolve(document.original_filename)
+        parsed = parser.parse(path)
+    except DocumentParseError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from None
+    except Exception:
+        logger.exception("document preview failed", extra={"document_id": document.id})
+        raise HTTPException(status_code=500, detail=UPLOAD_ERROR_DETAIL) from None
+
+    pages: list[DocumentPreviewPage] = []
+    remaining = PREVIEW_MAX_CHARS
+    truncated = False
+    for page in parsed.pages:
+        if not page.text.strip():
+            continue
+        if remaining <= 0:
+            truncated = True
+            break
+        text = page.text
+        if len(text) > remaining:
+            text = f"{text[:remaining].rstrip()}…"
+            truncated = True
+        pages.append(DocumentPreviewPage(page_number=page.page_number, text=text))
+        remaining -= len(text)
+
+    return DocumentPreviewResponse(
+        document_id=document.id,
+        filename=document.original_filename,
+        page_count=parsed.page_count,
+        pages=pages,
+        truncated=truncated,
+    )
 
 
 @router.delete("/{document_id}", status_code=204)
@@ -292,12 +393,12 @@ def reindex_document(
     except DocumentBusyError:
         raise HTTPException(
             status_code=409,
-            detail="This document is already being indexed.",
+            detail="该文档正在索引中。",
         ) from None
     except FileNotFoundError:
         raise HTTPException(
             status_code=409,
-            detail="Original file is missing; upload the document again.",
+            detail=DOCUMENT_FILE_MISSING_DETAIL,
         ) from None
     except Exception:
         logger.exception("document reindex failed", extra={"document_id": document_id})

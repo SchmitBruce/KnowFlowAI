@@ -25,8 +25,8 @@ function Composer({ value, onChange, onSend, onCancel, streaming, disabled, plac
           value={value}
           onChange={(event) => onChange(event.target.value)}
           onKeyDown={handleKeyDown}
-          placeholder={placeholder || 'Message Document Chatbot...'}
-          aria-label="Message"
+          placeholder={placeholder || '输入消息…'}
+          aria-label="消息"
           rows="1"
           disabled={disabled}
         />
@@ -35,8 +35,8 @@ function Composer({ value, onChange, onSend, onCancel, streaming, disabled, plac
             type="button"
             className="send-button stop-button"
             onClick={onCancel}
-            aria-label="Stop generating"
-            title="Stop generating"
+            aria-label="停止生成"
+            title="停止生成"
           >
             <span aria-hidden="true">■</span>
           </button>
@@ -46,7 +46,7 @@ function Composer({ value, onChange, onSend, onCancel, streaming, disabled, plac
             className="send-button"
             onClick={onSend}
             disabled={!value.trim() || disabled}
-            aria-label="Send message"
+            aria-label="发送消息"
           >
             <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
               <path
@@ -57,7 +57,7 @@ function Composer({ value, onChange, onSend, onCancel, streaming, disabled, plac
           </button>
         )}
       </div>
-      <p className="input-footer">Document Chatbot can make mistakes. Check important info.</p>
+      <p className="input-footer">AI 回答可能出错，请核对重要信息。</p>
     </div>
   );
 }

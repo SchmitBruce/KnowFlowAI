@@ -25,10 +25,10 @@ describe('App authentication gate', () => {
   it('shows the sign-in form when there is no stored session', () => {
     const markup = renderApp();
 
-    expect(markup).toContain('Sign in');
+    expect(markup).toContain('登录');
     expect(markup).toContain('auth-email');
     expect(markup).toContain('auth-password');
-    expect(markup).not.toContain('Upload PDF or DOCX');
+    expect(markup).not.toContain('上传 PDF / Word / PPT');
   });
 
   it('shows the workspace and the signed-in account when a session exists', () => {
@@ -41,11 +41,11 @@ describe('App authentication gate', () => {
     const markup = renderApp();
 
     expect(markup).toContain('ada@example.com');
-    expect(markup).toContain('Upload PDF or DOCX');
-    expect(markup).toContain('New Chat');
-    expect(markup).toContain('Documents');
-    expect(markup).toContain('Conversations');
-    expect(markup).toContain('Sign out');
+    expect(markup).toContain('上传 PDF / Word / PPT');
+    expect(markup).toContain('新建对话');
+    expect(markup).toContain('文档');
+    expect(markup).toContain('会话');
+    expect(markup).toContain('退出登录');
     expect(markup).not.toContain('auth-email');
   });
 });

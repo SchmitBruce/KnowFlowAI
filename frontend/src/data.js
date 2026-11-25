@@ -1,9 +1,33 @@
 import { api } from './auth';
 import { apiUrl } from './config';
 
-export async function listDocuments({ page = 1, pageSize = 50 } = {}) {
+export async function listDocuments({ page = 1, pageSize = 50, query = '', fileType = '' } = {}) {
   const response = await api.get(apiUrl('/api/documents'), {
-    params: { page, page_size: pageSize },
+    params: {
+      page,
+      page_size: pageSize,
+      ...(query ? { q: query } : {}),
+      ...(fileType ? { file_type: fileType } : {}),
+    },
+  });
+  return response.data;
+}
+
+export async function getDocumentStats() {
+  const response = await api.get(apiUrl('/api/documents/stats'));
+  return response.data;
+}
+
+export async function getDocumentPreview(documentId) {
+  const response = await api.get(apiUrl(`/api/documents/${documentId}/preview`));
+  return response.data;
+}
+
+export async function generateQuiz({ documentId = null, count = 5, difficulty = 'medium' } = {}) {
+  const response = await api.post(apiUrl('/api/quiz/generate'), {
+    document_id: documentId,
+    count,
+    difficulty,
   });
   return response.data;
 }

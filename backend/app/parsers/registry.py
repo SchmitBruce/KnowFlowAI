@@ -13,18 +13,20 @@ from pathlib import Path
 from app.parsers.base import LegacyFormatError, Parser, UnsupportedDocumentError
 from app.parsers.docx import DocxParser
 from app.parsers.pdf import PdfParser
+from app.parsers.pptx import PptxParser
 
 # Formats we recognise but cannot read in-process. Rejecting them with a
 # specific message beats the baseline behaviour of feeding a .doc to
 # python-docx and returning a confusing 500.
 LEGACY_FORMAT_HINTS = {
-    ".doc": "Legacy .doc files are not supported. Re-save the file as .docx or .pdf.",
+    ".doc": "暂不支持旧版 .doc 文件，请另存为 .docx 或 .pdf 后重新上传。",
+    ".ppt": "暂不支持旧版 .ppt 文件，请另存为 .pptx 后重新上传。",
 }
 
 
 def default_parsers() -> list[Parser]:
     """Return the parsers a fresh registry starts with."""
-    return [PdfParser(), DocxParser()]
+    return [PdfParser(), DocxParser(), PptxParser()]
 
 
 class ParserRegistry:
@@ -49,7 +51,9 @@ class ParserRegistry:
         parser = self._parsers.get(suffix)
         if parser is None:
             allowed = ", ".join(sorted(self._parsers))
-            raise UnsupportedDocumentError(f"Unsupported file type. Allowed: {allowed}")
+            raise UnsupportedDocumentError(
+                f"不支持的文件类型，当前支持：{allowed}"
+            )
         return parser
 
 

@@ -68,7 +68,7 @@ class PdfParser:
                 "pdf parsing failed",
                 extra={"file": file_path.name, "reason": str(exc)},
             )
-            raise CorruptDocumentError("The PDF file could not be parsed.") from exc
+            raise CorruptDocumentError("PDF 文件解析失败，请确认文件未损坏。") from exc
 
         if not any(page.text.strip() for page in pages):
             raise EmptyDocumentError(NO_TEXT_MESSAGE)

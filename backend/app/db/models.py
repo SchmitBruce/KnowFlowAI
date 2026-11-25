@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 import uuid
 from datetime import UTC, datetime
+from pathlib import Path
 from typing import Any, Literal
 
 from sqlalchemy import DateTime, ForeignKey, Integer, String, Text
@@ -91,6 +92,7 @@ class Document(Base):
         return {
             "id": self.id,
             "filename": self.original_filename,
+            "file_type": Path(self.original_filename).suffix.lstrip(".").lower(),
             "status": self.status,
             "file_size_bytes": self.file_size_bytes,
             "page_count": self.page_count,

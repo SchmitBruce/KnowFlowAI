@@ -1,7 +1,7 @@
 import React from 'react';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import App from './App';
-import { getConversation, listConversations, listDocuments } from './data';
+import { getConversation, getDocumentStats, listConversations, listDocuments } from './data';
 
 jest.mock('./chatStream', () => ({ streamAnswer: jest.fn() }));
 jest.mock('./data', () => ({
@@ -13,6 +13,9 @@ jest.mock('./data', () => ({
   reindexDocument: jest.fn(),
   renameConversation: jest.fn(),
   deleteConversation: jest.fn(),
+  getDocumentStats: jest.fn(),
+  getDocumentPreview: jest.fn(),
+  generateQuiz: jest.fn(),
 }));
 
 const DOCUMENT = {
@@ -59,6 +62,16 @@ beforeEach(() => {
   window.history.replaceState({}, '', '/');
   listDocuments.mockResolvedValue({ documents: [DOCUMENT], total: 1, page: 1, page_size: 20 });
   listConversations.mockResolvedValue({ conversations: [CONVERSATION], total: 1 });
+  getDocumentStats.mockResolvedValue({
+    total: 1,
+    ready: 1,
+    processing: 0,
+    failed: 0,
+    total_size_bytes: 1024,
+    total_pages: 1,
+    total_chunks: 2,
+    by_type: { pdf: 1 },
+  });
   getConversation.mockResolvedValue({
     ...CONVERSATION,
     messages: [
@@ -101,8 +114,8 @@ describe('App URL routing', () => {
 
     await renderApp();
 
-    expect(await screen.findByText('Loading conversation…')).toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: /upload a document/i })).toBeNull();
+    expect(await screen.findByText('正在加载会话…')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /上传一份文档/ })).toBeNull();
 
     await act(async () => {
       resolveConversation({
@@ -112,7 +125,7 @@ describe('App URL routing', () => {
     });
 
     expect(await screen.findByText('How long is retention?')).toBeInTheDocument();
-    expect(screen.queryByText('Loading conversation…')).toBeNull();
+    expect(screen.queryByText('正在加载会话…')).toBeNull();
   });
 
   it('drops a conversation id the server no longer has', async () => {
@@ -122,7 +135,7 @@ describe('App URL routing', () => {
 
     await renderApp();
 
-    expect(await screen.findByRole('alert')).toHaveTextContent('no longer available');
+    expect(await screen.findByRole('alert')).toHaveTextContent('已不存在');
     await waitFor(() => expect(window.location.pathname).toBe('/'));
     expect(window.location.search).toBe('?doc=doc-1');
   });
@@ -147,7 +160,7 @@ describe('App URL routing', () => {
     await screen.findByText('Seven years.');
 
     await act(async () => {
-      fireEvent.click(screen.getByRole('button', { name: /New Chat/ }));
+      fireEvent.click(screen.getByRole('button', { name: /新建对话/ }));
     });
 
     await waitFor(() => expect(window.location.pathname).toBe('/'));
@@ -162,7 +175,7 @@ describe('App URL routing', () => {
     await screen.findByText('Seven years.');
 
     await act(async () => {
-      fireEvent.click(screen.getByRole('button', { name: /New Chat/ }));
+      fireEvent.click(screen.getByRole('button', { name: /新建对话/ }));
     });
     await waitFor(() => expect(window.location.pathname).toBe('/'));
 
@@ -174,5 +187,30 @@ describe('App URL routing', () => {
 
     await waitFor(() => expect(window.location.pathname).toBe('/chat/conv-1'));
     expect(await screen.findByText('Seven years.')).toBeInTheDocument();
+  });
+});
+
+describe('App top-level views', () => {
+  it('opens the knowledge base page from the sidebar navigation', async () => {
+    signIn();
+    await renderApp();
+
+    await act(async () => {
+      fireEvent.click(await screen.findByRole('button', { name: '知识库' }));
+    });
+
+    expect(await screen.findByRole('heading', { name: '知识库' })).toBeInTheDocument();
+    expect(window.location.pathname).toBe('/knowledge');
+    expect(screen.getByRole('button', { name: '上传文档' })).toBeInTheDocument();
+  });
+
+  it('opens the quiz page and restores it from the URL', async () => {
+    signIn();
+    useUrl('/quiz');
+
+    await renderApp();
+
+    expect(await screen.findByRole('heading', { name: '智能出题' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '开始出题' })).toBeInTheDocument();
   });
 });

@@ -41,3 +41,30 @@ def make_docx(tmp_path: Path) -> Callable[..., Path]:
         return target
 
     return _build
+
+
+@pytest.fixture
+def make_pptx(tmp_path: Path) -> Callable[..., Path]:
+    """Build a real PPTX with one text box per supplied slide."""
+
+    def _build(slides: Sequence[Sequence[str]], name: str = "sample.pptx") -> Path:
+        pptx = pytest.importorskip("pptx")
+        from pptx.util import Inches
+
+        target = tmp_path / name
+        presentation = pptx.Presentation()
+        blank_layout = presentation.slide_layouts[6]
+        for lines in slides:
+            slide = presentation.slides.add_slide(blank_layout)
+            if not lines:
+                continue
+            frame = slide.shapes.add_textbox(
+                Inches(1), Inches(1), Inches(6), Inches(4)
+            ).text_frame
+            frame.text = lines[0]
+            for line in lines[1:]:
+                frame.add_paragraph().text = line
+        presentation.save(target)
+        return target
+
+    return _build

@@ -3,7 +3,7 @@ import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event';
 import App from './App';
 import { streamAnswer } from './chatStream';
-import { listConversations, listDocuments } from './data';
+import { getDocumentStats, listConversations, listDocuments } from './data';
 
 jest.mock('./chatStream', () => ({ streamAnswer: jest.fn() }));
 jest.mock('./data', () => ({
@@ -15,6 +15,9 @@ jest.mock('./data', () => ({
   reindexDocument: jest.fn(),
   renameConversation: jest.fn(),
   deleteConversation: jest.fn(),
+  getDocumentStats: jest.fn(),
+  getDocumentPreview: jest.fn(),
+  generateQuiz: jest.fn(),
 }));
 
 const DOCUMENT = {
@@ -45,12 +48,12 @@ async function renderApp() {
 }
 
 async function sendQuestion(text) {
-  const box = screen.getByRole('textbox', { name: 'Message' });
+  const box = screen.getByRole('textbox', { name: '消息' });
   await userEvent.type(box, text);
   // fireEvent keeps the click inside this act scope; the handler is async and
   // its updates land after the event returns.
   await act(async () => {
-    fireEvent.click(screen.getByRole('button', { name: 'Send message' }));
+    fireEvent.click(screen.getByRole('button', { name: '发送消息' }));
     await new Promise((resolve) => setTimeout(resolve, 0));
     await new Promise((resolve) => setTimeout(resolve, 0));
   });
@@ -61,6 +64,16 @@ beforeEach(() => {
   window.localStorage.clear();
   listDocuments.mockResolvedValue({ documents: [DOCUMENT], total: 1, page: 1, page_size: 20 });
   listConversations.mockResolvedValue({ conversations: [], total: 0 });
+  getDocumentStats.mockResolvedValue({
+    total: 1,
+    ready: 1,
+    processing: 0,
+    failed: 0,
+    total_size_bytes: 1024,
+    total_pages: 1,
+    total_chunks: 2,
+    by_type: { pdf: 1 },
+  });
 });
 
 afterEach(() => {
@@ -113,7 +126,7 @@ describe('App streaming flow', () => {
     await sendQuestion('Will this fail?');
 
     expect(await screen.findByRole('alert')).toHaveTextContent('Network Error');
-    expect(screen.getByRole('button', { name: 'Retry' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '重试' })).toBeInTheDocument();
   });
 
   it('marks a stopped answer as cancelled', async () => {
@@ -136,16 +149,16 @@ describe('App streaming flow', () => {
     await sendQuestion('Stop me');
     await screen.findByText('Half an answer');
     await act(async () => {
-      fireEvent.click(screen.getByRole('button', { name: 'Stop generating' }));
+      fireEvent.click(screen.getByRole('button', { name: '停止生成' }));
       await new Promise((resolve) => setTimeout(resolve, 0));
       await new Promise((resolve) => setTimeout(resolve, 0));
     });
 
     expect(
-      await screen.findByText('Generation stopped. The partial answer was saved.')
+      await screen.findByText('已停止生成，部分回答已保存。')
     ).toBeInTheDocument();
     await waitFor(() =>
-      expect(screen.queryByRole('button', { name: 'Stop generating' })).not.toBeInTheDocument()
+      expect(screen.queryByRole('button', { name: '停止生成' })).not.toBeInTheDocument()
     );
   });
 });
