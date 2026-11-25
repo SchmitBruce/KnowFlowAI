@@ -1,10 +1,10 @@
 # CODEBUDDY.md
 
 > WorkBuddy 与其他新 Agent 的项目接手入口
-> 快照: 2026-11-24（Asia/Shanghai）
+> 快照: 2026-11-25（Asia/Shanghai）
 > 当前分支: `codex/p0-verification`
-> 当前 HEAD: `c494861`
-> 当前工作区: P3-02..P3-06 与 KF-004/KF-006/KF-010/KF-020 的未提交实现，质量门禁已绿
+> 当前 HEAD: 以 `git log -1` 为准
+> 当前工作区: 以 `git status` 为准；最近一轮（S5 后台索引、KF-018、KF-013）已入库
 
 ## 1. 先读什么
 
@@ -25,7 +25,7 @@
 
 ## 2. 项目一句话
 
-KnowFlow AI 是一个基于 FastAPI、React、SQLite、ChromaDB 的 PDF/DOCX 文档问答项目。S1/S2/S3 与 S4（JWT、所有权、上传校验、限流、旧库迁移）已实现，前端主流程（注册 → 上传 → 流式问答 → 结构化引用 → 会话管理）可用；当前门禁 139 backend / 48 frontend 通过。剩余大头是 S5 异步索引、S6 向量治理、S7 检索评估与部署可观测性。
+KnowFlow AI 是一个基于 FastAPI、React、SQLite、ChromaDB 的 PDF/DOCX 文档问答项目。S1–S5 已完成：解析、文档注册表、会话持久化、JWT/所有权/上传安全/限流、后台索引（ADR-005）。前端主流程（注册 → 上传 → 后台索引 → 流式问答 → 结构化引用 → 会话 URL 恢复）可用；当前门禁 148 backend / 68 frontend / 5 E2E 通过，CI 已接线。剩余大头是 S6 向量治理、S7 检索评估与部署可观测性。
 
 ## 3. 当前绝对不可声称的能力
 
@@ -37,7 +37,9 @@ KnowFlow AI 是一个基于 FastAPI、React、SQLite、ChromaDB 的 PDF/DOCX 文
 - “真实模型问答已验证”：当前没有可用 Gemini/OpenAI Key。
 - “零向量检索有语义排序”：当前 `.venv` 未安装 Sentence Transformers/torch，零向量回退只是一条可运行的链路。
 - “提示注入已彻底防住”：当前是 prompt 层声明 + 渲染净化，没有对抗样本评测集。
-- “上传已异步”：上传仍在请求内解析与向量化（KF-006 剩余部分）。
+- “后台任务可靠”：进程重启会丢索引任务，靠启动回收 + 手动 Reindex 兜底，没有重试或取消（ADR-005 §5）。
+- “CI 已跑通”：工作流已写好并在本地逐条验证命令，但仓库无远端，尚未在 GitHub 上执行。
+- “检索质量达标”：没有 golden set 或召回指标（KF-021）。
 
 ## 4. 开始工作前
 
@@ -50,7 +52,7 @@ git log -5 --oneline
 
 确认：
 
-- 工作区里有本轮 P3 与 KF 的未提交改动，属于用户或前一 Agent 的工作，不要覆盖。
+- 工作区若有未提交改动，属于用户或前一 Agent 的工作，不要覆盖。
 - 不执行 `git reset --hard`、`git checkout --`、`git add -A`。
 - 不删除任何原有文件，尤其不要清理 `backend/data/`、`backend/chroma_db/`、`backend/uploads/`，除非任务明确要求且先确认范围。
 - 文档任务默认只改 Markdown；业务代码、配置和测试必须由对应任务明确授权。
@@ -60,13 +62,12 @@ git log -5 --oneline
 
 按风险排序：
 
-1. **S5 / P1-05 / KF-006 High**：先写 ADR-005，再把上传的解析、embedding 和 Chroma 写入移出请求线程，提供 `/api/jobs/{id}` 进度查询。聊天两个端点已完成线程池化，不要再退回同步调用。
-2. **S6 / P1-07 / KF-007 Medium**：显式 cosine、记录 `embedding_model`/`embedding_dim`、拒绝跨模型查询。
-3. **S7 / P2-01 / KF-013 Medium**：golden set 与 recall@k/MRR 基线，同时把 Playwright 与 CI 接上。
-4. **KF-018 Low**：把当前会话 ID 写进 URL 或存储，刷新后恢复；顺带做侧栏分页。
-5. **KF-010 Medium**：限流换 Redis 前，先明确可信代理与 `X-Forwarded-For` 策略。
+1. **S6 / P1-07 / KF-007 Medium**：显式 cosine、记录 `embedding_model`/`embedding_dim`、拒绝跨模型查询、零向量策略二选一。
+2. **S7 / P2-01 / KF-021 Medium**：golden set 与 recall@5/MRR 基线，之后补全栈 E2E。
+3. **KF-010 Medium**：限流换 Redis 前，先明确可信代理与 `X-Forwarded-For` 策略。
+4. **KF-009 / KF-012 / KF-017**：DOCX 表格、`google.genai` 迁移、依赖锁文件。
 
-已完成、不要重复做：KF-001、KF-002、KF-003、KF-004、KF-005、KF-008、KF-011、KF-019、KF-020，以及 P2-04/P2-06/P3-01..P3-06。
+已完成、不要重复做：KF-001..KF-006、KF-008、KF-011、KF-013、KF-018、KF-019、KF-020，以及 P2-04/P2-06/P3-01..P3-06、S5/P1-05。
 
 ## 6. 任务执行流程
 
@@ -96,19 +97,22 @@ git log -5 --oneline
 | `backend/app/db/legacy_migration.py` | SQLite 表重建迁移 | 只读 `_plan()`；`--apply` 才动数据，先备份，失败整笔回滚 |
 | `backend/app/models/events.py` | SSE 五个事件模型 | 改字段等于改协议，先看 ADR-003 |
 | `backend/app/routers/auth.py` | 注册、登录 | 有按 IP 的滑动窗口限流 |
-| `backend/app/routers/documents.py` | 上传与文档生命周期 | 上传同步索引（KF-006），必须保留 MIME/magic bytes/大小校验 |
+| `backend/app/routers/documents.py` | 上传（202）与文档生命周期 | 索引走 `IndexQueue`（ADR-005），必须保留 MIME/magic bytes/大小校验 |
+| `backend/app/services/index_queue.py` | 进程内索引线程池、去重、启动回收 | 进程重启丢任务；改并发前先看 ADR-005 §5 |
 | `backend/app/routers/chat.py` | 问答、流式回答与会话 CRUD | 检索走 `run_in_threadpool`，别退回同步调用 |
 | `backend/app/services/document_processor.py` | 解析、分块、embedding、Chroma 写入/查询 | chunk 带 `owner_id`；读取必须经 `chunk_scope` |
 | `backend/app/services/rag_service.py` | 检索、上下文、Gemini/OpenAI/离线回退 | `_build_prompt` 内含提示注入约束，改动需同步测试 |
 | `backend/app/services/document_service.py` | 文档状态、所有权、删除/reindex 编排 | 外部存储无法参与数据库事务 |
 | `backend/app/services/conversation_service.py` | 会话与消息持久化、列表/重命名/删除 | 按 owner 查询；切换文档返回 409 |
-| `frontend/src/App.js` | 编排层：会话/文档/流式状态 | 只做编排，渲染细节在各组件 |
+| `frontend/src/App.js` | 编排层：会话/文档/流式状态、URL 同步、索引轮询 | 只做编排，渲染细节在各组件 |
+| `frontend/src/routing.js` | `/chat/{id}?doc=` 解析与写入 | URL 是当前会话的唯一真源，别再加第二份状态 |
 | `frontend/src/auth.js` | 会话存储、Axios 实例、401 处理 | 令牌存 `localStorage`，代价见 AUTH-002 |
 | `frontend/src/chatStream.js` | `fetch` + `ReadableStream` 解析 SSE | 分帧逻辑有 11 个用例，改动必须补测 |
 | `frontend/src/Markdown.js` | `marked` + `DOMPurify` 净化 | 任何 `FORBID_TAGS` 放宽都要评审 |
 | `frontend/src/Sidebar.js` / `MessageList.js` / `Composer.js` | 侧栏、消息与输入区 | 可访问性属性被测试依赖，改名要同步 |
 | `frontend/src/data.js` | 文档与会话 API 封装 | 路径变更需同步 README 的 API 表 |
-| `frontend/tests/e2e/` | Playwright 浏览器冒烟 | 打桩 `/api/**`，不需要后端 |
+| `frontend/tests/e2e/` | Playwright 浏览器冒烟（5 例） | 打桩 `/api/**`，不需要后端；CI 用 `E2E_CHANNEL=bundled` |
+| `.github/workflows/ci.yml` | CI 三个 job | 与 `scripts/check.*` 命令一致；改一处必须同步另一处 |
 | `frontend/src/config.js` | API 地址 | 必须由环境变量或同源配置提供 |
 | `docs/adr/` | 正式决策 | 重大变更先新增 ADR |
 
@@ -153,7 +157,7 @@ Copy-Item .env.example .env.development.local
 npm start
 ```
 
-当前前端没有登录页和 Bearer Token，因此浏览器上传与聊天会得到 401。不要在没有完成后端和前端联调前向用户演示“完整主流程”。
+前端已接入认证与主流程。浏览器演示前请先注册账号并确认 `JWT_SECRET_KEY` 已配置，否则受保护接口返回 503/401。
 
 ## 10. 交付检查清单
 

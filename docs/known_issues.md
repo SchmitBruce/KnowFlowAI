@@ -1,7 +1,7 @@
 # KnowFlow AI 已知问题与风险
 
-> 快照: 2026-11-24（Asia/Shanghai）
-> 适用代码: 当前工作区，包含 S4、P2-04/P2-06 与 P3-02..P3-06 未提交改动
+> 快照: 2026-11-25（Asia/Shanghai）
+> 适用代码: 当前工作区（S1–S4、P2-04/P2-06、P3-02..P3-06、ADR-005 后台索引、CI）
 > 原则: 未复现或未验证的内容标记为“风险/待验证”，不写成已确认 Bug
 
 ## 1. 严重度定义
@@ -30,19 +30,19 @@
 | KF-003 | High | Resolved | S4 当前质量门禁为红：Ruff 2 错、pytest 2 失败（2026-11-23 修复） |
 | KF-004 | High | Resolved | S2/S3 数据库没有迁移到 S4 非空 `owner_id` 外键（2026-11-24 提供迁移脚本） |
 | KF-005 | High | Resolved | JWT 配置未进入示例和环境文档，默认认证返回 503（2026-11-23 修复） |
-| KF-006 | High | In Progress | 聊天已移出事件循环；上传仍同步执行 |
+| KF-006 | High | Resolved | 上传已移入后台索引队列，聊天与上传都不再占用请求线程（2026-11-25 ADR-005） |
 | KF-007 | Medium | Open | Chroma 未显式 cosine，未记录模型版本，零向量回退静默降质 |
 | KF-008 | Medium | Resolved | 来源仍是字符串，没有结构化页码引用（2026-11-24 P2-04 修复） |
 | KF-009 | Medium | Open | DOCX 只读段落，表格丢失，页码未知 |
 | KF-010 | Medium | Open | 限流为进程内实现，多 worker/代理场景不可靠 |
 | KF-011 | Medium | Resolved | 前端 `.doc` 不一致与换文档沿用旧会话均已修复（2026-11-24） |
 | KF-012 | Medium | Open | `google.generativeai` 已停止维护 |
-| KF-013 | Medium | Open | 没有 CI、E2E、RAG 评估与覆盖率门禁 |
+| KF-013 | Medium | Resolved | CI（后端零容错 + 覆盖率 85%、前端 lint/测试/构建、E2E）已建立；RAG 评估拆到 KF-021（2026-11-25） |
 | KF-014 | Medium | Blocked | Docker/Nginx 未运行验证 |
 | KF-015 | Medium | Blocked | 真实模型问答未验证 |
 | KF-016 | Medium | Open | 原始 `docs/baseline/` 等历史资料仍可能过期 |
 | KF-017 | Low | Open | 没有 Python 依赖锁文件 |
-| KF-018 | Low | In Progress | 列表与登录态可从服务端恢复，当前打开线程仍不恢复 |
+| KF-018 | Low | Resolved | 当前会话写入 URL，刷新与深链可恢复，侧栏支持分页（2026-11-25） |
 | KF-019 | Low | Resolved | 回答已做净化后的 Markdown 渲染与可访问引用（2026-11-24 修复） |
 | KF-020 | Medium | Resolved | 提示注入与渲染型 XSS 已有约束和测试（2026-11-24 缓解） |
 
@@ -258,30 +258,35 @@ TypeError: _document() missing 1 required positional argument: 'owner_id'
 ## KF-006 同步索引和同步 RAG 阻塞
 
 **严重度:** High/Medium  
-**状态:** In Progress（聊天两个端点已移出事件循环；上传仍同步）  
+**状态:** Resolved（2026-11-25，ADR-005）  
 **影响:** 大文档或慢模型导致请求超时、吞吐下降、事件循环阻塞。
 
-事实：
+修复前事实：
 
-- 上传接口在请求内解析、embedding、Chroma 写入。
+- 上传接口在请求内解析、embedding、Chroma 写入，50 MB 的 PDF 要几十秒到几分钟。
 - Chat 路由是 `async def`，但内部 `rag_service.query` 是同步调用。
 - 没有后台任务、job 状态、取消或进度。
 - 前端上传超时 120 秒、聊天超时 60 秒。
 
-2026-11-24 部分缓解：
+修复（2026-11-25）：
 
-- `POST /api/chat/stream`：检索、token 迭代与持久化都在线程池执行，单条流不会阻塞事件循环。
-- `POST /api/chat/`：`rag_service.query` 改为 `await run_in_threadpool(...)`，与流式端点一致。
-- 回归测试 `test_chat_router.py::test_batch_chat_runs_retrieval_outside_the_event_loop` 用 `asyncio.get_running_loop()` 探针断言检索调用**不在**事件循环线程内执行。
-- 上传仍未改造，问题保持 In Progress。
+- `app/services/index_queue.py`：进程内 `ThreadPoolExecutor`（`INDEX_WORKERS`，默认 2），按 `document_id` 去重，任务在独立 session 里执行；文档在排队期间被删除时任务直接跳过。
+- `POST /api/documents/upload` 校验（扩展名 / MIME / magic bytes / 大小）后返回 **202** 与 `status: "processing"`，解析与 embedding 交给队列；`POST /api/documents/{id}/reindex` 同样 202，文档仍在 `processing` 时返回 409。
+- 解析失败不再同步返回 422/500，而是把行标成 `failed` 并写 `error_message`；前端轮询读到后在侧栏显示可见的错误行。
+- `main.py` 的 lifespan 在启动时调用 `reconcile_interrupted_documents()`，把上一个进程遗留的 `processing` 行标成失败并提示 Reindex，避免刷新后无限轮询。
+- 前端每 1.5 秒轮询一次文档列表（上限 120 次 / 约 3 分钟），索引期间禁用输入框并提示 `Indexing this document…`。
+- 聊天两条路径在 2026-11-24 已移出事件循环：流式端点全程走 `iterate_in_threadpool`，批量端点 `await run_in_threadpool(rag_service.query, ...)`。
 
-修复方向：
+验证：
 
-- 先写 ADR-005。
-- 新增 `jobs` 表和 `/api/jobs/{id}`。
-- 首版可使用 FastAPI BackgroundTasks 或进程内 worker，但必须说明进程重启丢失风险。
-- 将阻塞 provider/向量调用放入线程池或独立 worker。
-- 前端处理 `202 Accepted`、轮询和失败重试。
+- `backend/tests/test_index_queue.py`（6 例）：任务完成、重复提交只跑一次、解析失败落库、删除后跳过、关闭后拒绝新任务、启动回收。
+- `backend/tests/test_document_router.py`：上传 202、索引中重建 409、队列关闭时 503 且行标失败、损坏文件 202 + `failed`。
+- `frontend/src/App.upload.test.js`（2 例）与 Playwright「an upload stays disabled until background indexing finishes」。
+
+残留（不阻塞关闭，已写入 ADR-005 §5 复审条件）：
+
+- 进程崩溃会丢任务，需要用户手动 Reindex；没有断点续跑与取消接口。
+- 多 worker 部署时每个进程各有一个池，没有全局并发上限；任一 worker 启动时的回收会把其它 worker 在跑的行短暂标成 `failed`，任务跑完又会写回 `ready`。部署成多 worker 前必须先处理这一条。
 
 ## KF-007 Chroma 距离、模型版本与零向量
 
@@ -431,24 +436,28 @@ TypeError: _document() missing 1 required positional argument: 'owner_id'
 ## KF-013 缺少 CI、E2E 与 RAG 评估
 
 **严重度:** Medium  
-**状态:** Open  
+**状态:** Resolved（CI / E2E / 覆盖率，2026-11-25）；RAG 评估拆到 KF-021  
 **影响:** 回归只能靠手工，无法证明材料可信。
 
-现状（2026-11-24 更新）：
+修复（2026-11-25）：
 
-- `.github` 只有 PR 模板，没有 workflow。
-- 前端已有 React Testing Library：7 个 suite、48 个用例，覆盖认证面板、Markdown/引用渲染、侧栏重命名与删除、流式事件解析与取消。
-- Playwright 浏览器冒烟 3 例已在本机跑通（`frontend/tests/e2e/`，`page.route` 打桩 `/api/**`），可通过 `scripts/check.ps1 -RunE2E` 纳入门禁。
-- 没有对真实 uvicorn + Chroma 的全栈 E2E。
-- 没有 golden set、recall@k、MRR、忠实度。
-- 没有覆盖率阈值。
+- `.github/workflows/ci.yml`，三个 job：
+  - `backend`：Python **3.11**（与 `backend/Dockerfile` 一致）与 **3.13**（与开发 venv 一致）矩阵，跑 Ruff、mypy、`pytest --cov=app --cov-fail-under=85`。
+  - `frontend`：Node 18，`npm ci` + ESLint（`--max-warnings=0`）+ Jest + 生产构建。
+  - `e2e`：`npx playwright install --with-deps chromium`，用 `E2E_CHANNEL=bundled` 跑 5 条浏览器冒烟；失败时上传 `playwright-report/` 与 `test-results/`。
+- `scripts/check.ps1` 与 `scripts/check.sh` 的 pytest 带同一套覆盖率参数，本地通过即意味着 CI 的 Python 命令通过。
+- 覆盖率基线 **88.5%**，阈值 **85%**：删掉一个测试文件会失败，正常重构仍有余量。
+- 三种检查在 `pull_request`、`main`/`master`/`codex/**` 推送和手动触发时运行，同一分支的新推送会取消旧运行。
 
-建议顺序：
+仍未覆盖（见 KF-021）：
 
-1. 先恢复全绿单测和 lint。
-2. 增加认证主流程 RTL。
-3. 增加 Playwright“注册/登录 -> 上传 -> 提问 -> 引用”。
-4. 再进入 RAG 评估。
+- 全栈 E2E：Playwright 用例打桩 `/api/**`，没有跑真实 uvicorn + Chroma。
+- golden set、recall@k、MRR、忠实度。
+
+限制：
+
+- 仓库没有远端，工作流尚未在 GitHub 上真实执行过；已做的是 YAML 结构校验 + 逐条本地执行 job 中的命令（3.13 与 Node 18 之外的组合无法在本机复现）。
+- `E2E_CHANNEL=bundled` 需要 Playwright 自带的 Chromium；本机 CDN 下载失败，因此该分支只有在 CI 或已装浏览器的机器上才会用到。
 
 ## KF-014 Docker/Nginx 未验证
 
@@ -534,26 +543,33 @@ docker compose up --build
 ## KF-018 前端状态不持久化
 
 **严重度:** Low  
-**状态:** In Progress（列表与登录态可恢复；当前打开线程仍不恢复）  
+**状态:** Resolved（2026-11-25）  
 **影响:** 刷新页面丢失当前打开的消息与选中会话。
 
-2026-11-24 已缓解：
+修复前事实：
 
-- 登录态写入 `localStorage`（`knowflow.access_token`、`knowflow.user`），刷新后仍是登录状态，见 AUTH-002。
-- 文档列表与会话列表在挂载时从 `GET /api/documents/`、`GET /api/chat/` 拉取，不再只存在组件内存里。
-- 会话侧栏支持打开历史会话（`GET /api/chat/{id}` 回填消息）、重命名、删除。
+- `messages`、`conversationId`、`currentDocumentId` 都是组件内存状态，刷新后回到空白页。
+- 没有 URL 路由，无法分享或直接打开某个会话。
 
-仍未完成：
+修复（2026-11-25）：
 
-- `activeConversationId`、`activeDocumentId`、`messages` 仍是内存状态，刷新后回到空白页，需要重新点选会话。
-- 没有 URL 路由，无法分享或直接打开某个会话（`/chat/{id}`）。
-- 刷新时不会自动打开"上次的会话"。
+- 当前会话由 URL 承载：`/chat/{conversation_id}?doc={document_id}`，`routing.js` 负责解析与写入。
+- 刷新、书签、直接粘贴链接都会打开同一条会话；`GET /api/chat/{id}` 返回 404 时清掉 URL 并提示 "That conversation is no longer available."。
+- 打开会话与 New Chat 用 `pushState`（因此前进/后退可用），流式回答新建会话时用 `replaceState`，不会为同一条会话堆历史记录。
+- 选中文档写进 `?doc=`，刷新后仍停留在同一文档；New Chat 保留文档、清空会话。
+- 会话侧栏与文档列表都支持「加载更多」：会话用 `limit`/`offset`，文档用 `page`/`page_size`，两个列表都按 `total` 判断是否还有下一页。
 
-目标：
+验证：
 
-- 把当前会话 ID 同步到 URL 或 `localStorage`，刷新后自动恢复。
-- 支持分享/打开特定会话的路由标识。
-- 侧栏分页（当前 `limit` 上限 200，超出后无"加载更多"）。
+- `frontend/src/routing.test.js`（6 例）：路径解析、查询参数、URL 构造、history 语义。
+- `frontend/src/App.routing.test.js`（5 例）：深链恢复、失效会话清 URL、打开会话写地址栏、New Chat 回 `/`、后退恢复上一条线程。
+- `frontend/src/Sidebar.test.js`：分页按钮的显示、禁用与回调。
+- Playwright「a conversation URL reopens the same thread after a reload」在真实浏览器里 `reload()` 后仍看到原答案与高亮会话。
+
+残留：
+
+- 没有服务端渲染，深链依赖静态托管把未知路径回退到 `index.html`（`nginx.conf` 的 `try_files` 已满足，开发服务器默认满足）。
+- 侧栏分页是「加载更多」，没有无限滚动或虚拟列表。
 
 ## KF-019 没有 Markdown 和可访问引用
 
@@ -604,6 +620,28 @@ docker compose up --build
 - 这是提示词层面的缓解，不是强隔离；模型仍可能被精心构造的文本说服，当前没有对抗样本评测集。
 - 没有输出侧的内容审查或敏感信息过滤。
 - 若将来引入外部 URL 抓取或远程文件解析，必须补 SSRF 防护与本类测试。
+
+## KF-021 没有检索质量评估
+
+**严重度:** Medium  
+**状态:** Open  
+**影响:** 无法回答"检索是否变好/变坏"，模型、分块、阈值任一改动都只能靠主观感受。
+
+背景：
+
+- 原 `KF-013` 把 CI 与 RAG 评估写在一起。2026-11-25 的 CI 只覆盖回归类检查（lint、类型、单测、浏览器冒烟、覆盖率），检索质量仍无指标。
+- 当前 `.venv` 没有可用的 Sentence Transformers 或真实 embedding Key，零向量回退按插入顺序返回，此时算 recall@k 没有意义。
+
+目标（S7 / P2-01）：
+
+- 建立 golden set：20–50 个问题，标注应命中的 chunk 与允许页码。
+- 记录 recall@5、MRR、答案忠实度（引用是否支持结论）。
+- 在 CI 中用固定 embedding 提供者跑基线，阈值低于基线即失败。
+
+阻塞：
+
+- 需要真实 embedding（KF-015 的 Key 或本地模型）才能得到有意义的排序。
+- 在此之前只能做"检索不出错"的测试，不能做"检索够好"的评估。
 
 ## 3. 已解决/已验证问题
 

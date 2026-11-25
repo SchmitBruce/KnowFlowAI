@@ -75,7 +75,7 @@
 | ADR-002 | 混合检索与重排策略 | P2-02、P2-03 | 待写，进入 P2 前完成 |
 | [ADR-003](docs/adr/ADR-003-streaming-answer-protocol.md) | 流式回答协议 | P2-06 | Accepted（2026-11-24） |
 | [ADR-004](docs/adr/ADR-004-document-conversation-data-model.md) | 文档、会话与用户数据模型 | P1-03、P1-04 | Accepted（2026-11-22） |
-| ADR-005 | 后台任务队列选型 | P1-05 | 待写，S5 实现前完成 |
+| [ADR-005](docs/adr/ADR-005-background-indexing.md) | 后台索引：进程内线程池，文档行即任务记录 | P1-05 | Accepted（2026-11-25） |
 | ADR-006 | 对象存储与文档安全 | P1-06、P4-01 | 待写 |
 
 ADR 编号沿用 `ARCHITECTURE.md` 9 的预留顺序，新增决策往后追加编号，不复用已废弃编号。
@@ -132,7 +132,7 @@ ADR 编号沿用 `ARCHITECTURE.md` 9 的预留顺序，新增决策往后追加�
 | P1-02 | 页级解析与 chunk 页跨度 | P0 | Done | 按页切分且 chunk 不跨页；页码只来自解析结果；跨页合并缺陷已有回归测试（见 5.1） |
 | P1-03 | 文档注册表与 list/delete/reindex | P0 | Done | 文档表 + 三态 status + `error_message` + 分页；删除级联清理 DB、Chroma 与磁盘（见 5.1） |
 | P1-04 | 会话与消息持久化 | P0 | Done | 会话与消息落库；重启后可恢复；首条消息自动生成标题（见 5.1） |
-| P1-05 | 上传与索引任务异步化 | P0 | Todo | 上传立即返回 job，后台解析入库；`/api/jobs/{id}` 可查进度（见 5.1） |
+| P1-05 | 上传与索引任务异步化 | P0 | Done | 上传/重建 202 入队，进度看 `GET /api/documents/{id}`；ADR-005；6 例队列测试 + 前端轮询（见 5.1） |
 | P1-06 | 认证、限流、MIME 与文件名安全 | P0 | Done | 认证、上传校验、限流、前端认证与旧库迁移脚本（KF-004）全部落地；门禁 139 backend / 48 frontend |
 | P1-07 | Chroma 距离度量与模型版本治理 | P0 | Todo | cosine 显式配置，跨模型查询被阻止 |
 | P1-08 | 修复当前文档切换与会话历史串扰 | P1 | Done | 选择/上传新文档即开新会话，不再向后端发跨文档请求（应用层规避；后端仍以 409 兜底） |
@@ -176,10 +176,12 @@ ADR 编号沿用 `ARCHITECTURE.md` 9 的预留顺序，新增决策往后追加�
 
 **P1-05 上传与索引任务异步化**
 
-- 上传接口只做落盘、写 `processing` 记录与入队，立即返回 `document_id` 与 `job_id`。
-- 首版用 FastAPI `BackgroundTasks` 或进程内线程池加 `jobs` 表；引入 Celery 或 RQ 前必须先写 ADR-005。
-- `GET /api/jobs/{id}` 返回 `queued`、`running`、`succeeded`、`failed` 与按已处理页数计算的进度。
+- 上传接口只做落盘、写 `processing` 记录与入队，立即返回 `document_id` 与状态。
+- 首版用进程内线程池（`INDEX_WORKERS`，默认 2），不引入 Celery/RQ；ADR-005 已接受该方案。
+- 进度由 `GET /api/documents/{id}` 的 `status`/`error_message`/`page_count`/`chunk_count` 承担，原计划的 `jobs` 表与 `/api/jobs/{id}` 经 ADR-005 判定为多余。
 - 明确不采纳模板在请求内同步索引的做法。
+
+状态：2026-11-25 完成（ADR-005、`IndexQueue`、启动回收、前端轮询与 6 例队列测试）。残留：进程重启丢任务需手动 Reindex，多 worker 无全局并发上限，均写入 ADR-005 §5 复审条件。
 
 **P1-06 认证、限流、MIME 与文件名安全**
 
@@ -444,7 +446,7 @@ P0 剩余两项（Docker 验证、有 Key 问答）被本机环境阻塞，不�
 | S2 | 文档注册表与生命周期接口 | P1-03、ADR-004 | 2 天 | list、get、delete、reindex 可用，删除级联有测试 |
 | S3 | 会话与消息持久化 | P1-04 | 1 天 | 重启后历史可恢复，标题自动生成 |
 | S4 | 上传安全与认证限流 | P1-06 | 1.5 天 | 安全回归测试通过，未授权返回 401 |
-| S5 | 索引异步化与任务查询 | P1-05、ADR-005 | 1.5 天 | 大文档上传不阻塞，`/api/jobs/{id}` 可查进度 |
+| S5 | 索引异步化与任务查询 | P1-05、ADR-005 | 1.5 天 | 大文档上传不阻塞，文档状态可查进度（2026-11-25 完成，进度复用文档接口） |
 | S6 | Chroma 距离度量与模型版本治理 | P1-07，ADR-001 落地 | 0.5 天 | cosine 显式配置，跨模型查询被拒绝 |
 | S7 | golden set 与检索基线 | P2-01 | 1 天 | recall@5 与 MRR 基线写入 `docs/evaluation/` |
 

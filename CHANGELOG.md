@@ -65,11 +65,26 @@
 - 2026-11-24: [P3-06] 新增 `frontend/playwright.config.js` 与 `frontend/tests/e2e/chat-pipeline.spec.js`：3 例浏览器冒烟，`page.route('**/api/**')` 打桩后端。配置自动探测本机 Edge → Chrome，找不到才用 Playwright 自带 Chromium；`E2E_CHANNEL=msedge|chrome|bundled` 可覆盖。
 - 2026-11-24: [P0-07] `scripts/check.ps1` 新增 `-RunE2E` 开关，默认不跑浏览器测试，避免无浏览器环境下整条门禁失败。
 - 2026-11-25: [tooling] 新增 `scripts/check.cmd`：以 `-ExecutionPolicy Bypass`（仅该进程）调用 `check.ps1`，解决 Windows 默认执行策略下任何 `.ps1` 都跑不起来的问题；开关与 `.ps1` 一致。
+- 2026-11-25: [KF-006] 新增 `docs/adr/ADR-005-background-indexing.md` 与 `backend/app/services/index_queue.py`：进程内线程池（`INDEX_WORKERS`，默认 2）、按 `document_id` 去重、独立 session、`shutdown` 拒绝新任务。
+- 2026-11-25: [KF-006] 新增 `reconcile_interrupted_documents()` 与 `main.py` 的 lifespan：启动时把上一个进程遗留的 `processing` 行标成 `failed`，避免无限轮询。
+- 2026-11-25: [KF-006] 新增 `backend/tests/test_index_queue.py`（6 例）与文档路由的异步语义用例（202 + `processing`、索引中重建 409、队列关闭 503）。
+- 2026-11-25: [KF-018] 新增 `frontend/src/routing.js`：`/chat/{id}?doc={document_id}` 的解析、构造与 history 写入。
+- 2026-11-25: [KF-018] 新增 `frontend/src/routing.test.js`（6 例）与 `App.routing.test.js`（5 例）：深链恢复、404 清 URL、地址栏同步、New Chat、后退恢复。
+- 2026-11-25: [KF-018] 侧栏文档与会话列表支持「加载更多」（`hasMore*` + `loadingMore`），并新增 4 例 `Sidebar.test.js`。
+- 2026-11-25: [KF-018] 新增 `frontend/src/App.upload.test.js`（2 例）：上传后轮询到 `ready`、索引中禁用输入框、失败原因可见。
+- 2026-11-25: [KF-013] 新增 `.github/workflows/ci.yml`：backend（Python 3.11/3.13 矩阵，Ruff + mypy + pytest 覆盖率 85%）、frontend（Node 18，lint + Jest + build）、e2e（Chromium + 5 例冒烟，失败上传产物）。
+- 2026-11-25: [KF-006] `backend/.env.example` 新增 `INDEX_WORKERS`。
 
 ### Changed
 
 - 2026-11-25: [tooling] `scripts/check.ps1` 的 `$ErrorActionPreference` 由 `Stop` 改为 `Continue`，改用退出码判定。原设置在调用方重定向（`.\check.ps1 2>&1 | tee`）时会把原生程序的 stderr（Browserslist、punycode 提示）当作错误记录抛出 `NativeCommandError`，让一次本来成功的构建中断。
 - 2026-11-25: [tooling] `scripts/check.ps1` 与 `check.sh` 支持 `PYTEST_BASETEMP` 直通 `--basetemp`，用于默认临时目录不可用的机器；不设置时保持 pytest 默认行为。
+- 2026-11-25: [KF-006] `POST /api/documents/upload` 与 `POST /api/documents/{id}/reindex` 改为返回 **202**：请求内只做校验、落盘、入队，解析与 embedding 在 `IndexQueue` 执行；`UploadResponse` 新增 `status` 字段。
+- 2026-11-25: [KF-006] 解析失败不再返回 422/400，而是把文档标成 `failed` 并写 `error_message`；损坏文件的半成品不再被删除，用户可在侧栏看到原因后删除或重传。
+- 2026-11-25: [KF-006] `DocumentService.reindex_document()` 拆为 `begin_reindex()`（清 chunk + 置 `processing`）与队列任务，索引中重复重建返回 409。
+- 2026-11-25: [KF-006] 前端上传后轮询文档状态（1.5 秒一次，上限 120 次），索引期间把输入框换成 `Indexing this document…`；侧栏失败行显示具体原因。
+- 2026-11-25: [KF-018] 打开会话与 New Chat 写入地址栏（`pushState`），流式新建会话用 `replaceState`；刷新、书签、前进后退都恢复同一条线程。
+- 2026-11-25: [KF-013] `scripts/check.ps1` / `check.sh` 的 pytest 增加 `--cov=app --cov-report=term-missing --cov-fail-under=85`，与 CI 完全一致。
 - 2026-11-25: [tooling] `check.sh` 新增 `RUN_E2E=1`，与 `check.ps1 -RunE2E` 对齐。
 - 2026-11-25: [tooling] `pyproject.toml` 固定 `cache_dir = ".pytest_tmp/cache"`，避开仓库根 `.pytest_cache` 被写保护时的 WinError 5 与汇总行丢失；不固定 `--basetemp`，因为 pytest 每次启动会清空该目录，固定值反而在删除受限的机器上让所有 `tmp_path` 用例报错。
 - 2026-11-24: [P1-06] 前端聊天与上传改用带认证的 Axios 客户端；未登录时只展示认证界面，登录后侧栏显示当前账号并支持退出。

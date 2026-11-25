@@ -2,13 +2,13 @@
 
 > 快照: 2026-11-25（Asia/Shanghai）
 > Git 分支: `codex/p0-verification`
-> 已提交 HEAD: `2c746a1`+（本文件在该提交中入库，之后的提交只会更靠后）
+> 已提交 HEAD: 以 `git log -1` 为准（本文件不写死哈希，避免被写入它的提交本身作废）
 > 当前工作区: 以 `git status` 为准；本文件只描述已入库的基线
-> 结论: S4 已收口（含旧库迁移），前端主流程（认证 → 上传 → 流式问答 → 引用）已可用
+> 结论: S1–S5 全部收口；前端主流程（认证 → 上传 → 后台索引 → 流式问答 → 引用 → 刷新恢复）可用；CI 已接线
 
 ## 1. 一句话交接
 
-项目已提交到 S3，S4 的 JWT、所有权、上传安全、限流与旧库迁移写在当前工作区。2026-11-23 完成 P0 收口，2026-11-24 完成 P2-04 结构化引用、P2-06 SSE 流式回答、KF-002 前端认证，随后一次性完成 P3-02..P3-06 前端切片与 KF-004/KF-006/KF-010/KF-020 后端收尾（139 backend / 48 frontend passed，Playwright 浏览器冒烟随附）。下一项最高优先级是 S5/P1-05 异步索引：KF-006 只剩上传路径未移出请求线程。
+项目已提交到 S5。2026-11-24 完成 P2-04 结构化引用、P2-06 SSE 流式回答、KF-002 前端认证与 P3-02..P3-06 前端切片；2026-11-25 完成 ADR-005 后台索引（KF-006）、会话 URL 路由与侧栏分页（KF-018）、GitHub Actions CI 与 85% 覆盖率门禁（KF-013）。当前基线 148 backend / 68 frontend / 5 E2E。下一项最高优先级是 S6（cosine 与 embedding 版本治理，KF-007），之后 S7 检索评估（KF-021）。
 
 ## 2. 全局状态
 
@@ -21,14 +21,16 @@
 | S2 文档注册表 | Done | `ed4d163`，历史 55 tests passed |
 | S3 会话持久化 | Done | `b9aa0cb`，历史 64 tests passed |
 | S4 认证与上传安全 | Done | 后端认证/所有权/上传校验/限流 + 前端认证 + 旧库迁移（KF-004），2026-11-24 |
-| S5 异步索引 | Todo | 无 jobs 表、无 worker、无进度接口；上传仍同步（KF-006 剩余） |
-| S6 向量治理 | Todo | 无显式 cosine、无 embedding model metadata |
-| S7 检索评估 | Todo | 无 golden set 或指标 |
+| S5 异步索引 | Done | ADR-005 + `IndexQueue` + 202 上传 + 启动回收，2026-11-25；进度复用 `GET /api/documents/{id}` |
+| S6 向量治理 | Todo | 无显式 cosine、无 embedding model metadata（KF-007） |
+| S7 检索评估 | Todo | 无 golden set 或指标（KF-021） |
 | P2-04 结构化引用 | Done | `SourceChunk` + `RetrievedChunk` + `[n]` 对齐 + 引用芯片 |
 | P2-06 SSE 流式 | Done | ADR-003 + `POST /api/chat/stream` + 流式测试 + 前端消费（P3-02） |
-| KF-002 前端认证 | Done | `auth.js` + `AuthPanel.js` + 12 个认证用例 + 真实 uvicorn 冒烟 |
-| 前端产品化（P3-02..P3-06） | Done | 侧栏/文档管理/会话管理/Markdown/取消重试/可访问性，48 个 RTL 用例 + 3 例 Playwright 冒烟 |
-| 部署与可观测性 | Todo/Blocked | Docker 未安装，无 CI、指标、备份恢复 |
+| KF-002 前端认证 | Done | `auth.js` + `AuthPanel.js` + 认证用例 + 真实 uvicorn 冒烟 |
+| 前端产品化（P3-02..P3-06） | Done | 侧栏/文档管理/会话管理/Markdown/取消重试/可访问性 + URL 路由 + 分页 |
+| KF-018 会话 URL | Done | `/chat/{id}?doc=`，刷新/深链/前进后退可用，2026-11-25 |
+| KF-013 CI | Done | `.github/workflows/ci.yml` 三 job + 覆盖率 85% 下限，2026-11-25 |
+| 部署与可观测性 | Todo/Blocked | Docker 未安装；有 CI，但无指标、备份恢复 |
 
 ## 3. Git 工作区状态
 
@@ -51,35 +53,55 @@
 - 测试：新增 `test_conversation_router.py`(10)、`test_legacy_migration.py`(8)、`test_rate_limit.py`(5)、`chatStream.test.js`(11)、`Sidebar.test.js`(10)、`MessageList.test.js`(5)、`App.streaming.test.js`(3)。
 - E2E：`frontend/playwright.config.js` + `frontend/tests/e2e/chat-pipeline.spec.js`，3 例浏览器冒烟通过（注册→上传→流式→引用、流失败重试、令牌过期回登录）；后端由 `page.route` 打桩。配置自动复用本机 Edge（无则 Chrome），不下载 Chromium。
 
-未完成项：`KF-006` 的上传路径、`KF-018` 的当前会话恢复、`KF-013` 的 CI 与全栈 E2E，均已在 `docs/known_issues.md` 标注。
+当时留下的三项（`KF-006` 上传路径、`KF-018` 会话恢复、`KF-013` CI）已在 §3.4 收口。
+
+### 3.4 本轮入库内容（2026-11-25）
+
+- 后端：`docs/adr/ADR-005-background-indexing.md`、`app/services/index_queue.py`、`main.py` lifespan 回收、上传/重建索引 202、`INDEX_WORKERS` 配置。
+- 前端：`routing.js`（`/chat/{id}?doc=`）、`App.js` 编排层增加 URL 同步与索引轮询、`Sidebar.js` 加载更多与失败原因、`Composer.js` 占位文案。
+- 测试：`test_index_queue.py`(6)、文档路由异步语义(+3)、`routing.test.js`(6)、`App.routing.test.js`(5)、`App.upload.test.js`(2)、`Sidebar.test.js`(+4)、E2E(+2)。
+- CI：`.github/workflows/ci.yml`（backend 3.11/3.13 矩阵、frontend、e2e）；`check.ps1`/`check.sh` 同步覆盖率参数。
+- 文档：`DEVELOPMENT_PLAN.md`（P1-05/S5/ADR-005）、`README.md`、`docs/architecture.md`、`docs/important_decisions.md`（JOB-001/ROUTE-001/CI-001、4.7/4.8、5.3 已决）、`docs/known_issues.md`（KF-006/013/018 关闭，新增 KF-021）。
+
+仍未做：全栈 E2E（真实 uvicorn + Chroma）与检索质量指标，见 KF-021。
 
 ## 4. 当前质量基线
 
-执行日期：2026-11-25（P3 与 KF 收尾之后，含浏览器来源改为复用 Edge）。
+执行日期：2026-11-25（S5、KF-018、KF-013 收口之后）。
 
 | 命令 | 结果 | 说明 |
 |---|---|---|
 | `python -m ruff check backend` | Pass | `All checks passed!` |
-| `python -m mypy backend/app` | Pass | 33 个 source files 无问题 |
-| `python -m pytest` | Pass | 139 passed（JUnit `errors=0 failures=0 skipped=0`）；本机默认临时目录不可用时加 `PYTEST_BASETEMP`，见下方环境说明 |
-| `npm run lint` | Pass | 0 warning |
-| `npm test -- --watchAll=false` | Pass | 7 suites，48 tests |
+| `python -m mypy backend/app` | Pass | 34 个 source files 无问题 |
+| `python -m pytest` | Pass | 148 passed，覆盖率 88.5%（阈值 85%）；本机默认临时目录不可用时加 `PYTEST_BASETEMP`，见下方环境说明 |
+| `npm run lint` | Pass | 0 warning（`--max-warnings=0`） |
+| `npm test -- --watchAll=false` | Pass | 10 suites，68 tests |
 | `npm run build` | Pass | React production build compiled successfully |
-| `npx playwright test` | Pass | 3 passed（自动用本机 Edge，打桩 `/api/**`）；默认门禁不包含，见 `-RunE2E` |
-| `scripts/check.ps1 -RunE2E` | Pass | 整条门禁退出码 0（ruff/mypy/pytest/eslint/jest/build/E2E 全绿，2026-11-25 实测 68s）；本机需设 `PYTEST_BASETEMP`，见下方环境说明 |
+| `npm run test:e2e` | Pass | 5 passed（自动用本机 Edge，打桩 `/api/**`）；默认门禁不包含，见 `-RunE2E` |
+| `scripts/check.ps1 -RunE2E` | Pass | 整条门禁退出码 0（ruff/mypy/pytest+cov/eslint/jest/build/E2E）；本机需设 `PYTEST_BASETEMP`，见下方环境说明 |
+| `python -m pytest --cov=app --cov-fail-under=85` | Pass | CI 使用的同一条命令，`Required test coverage of 85% reached. Total coverage: 88.50%` |
 | `docker compose config` | Not run | 本机无 Docker |
 | 真实 Gemini/OpenAI 问答 | Not run | 无可用 Key |
 
 本轮新增测试分布：
 
 ```text
+backend/tests/test_index_queue.py           6  （完成、去重、解析失败、删除跳过、关闭拒绝、启动回收）
+backend/tests/test_document_router.py      +3  （202 先返回、索引中重建 409、队列关闭 503）
+frontend/src/routing.test.js                6  （路径/查询解析、URL 构造、history 语义）
+frontend/src/App.routing.test.js            5  （深链恢复、404 清 URL、地址栏同步、New Chat、后退）
+frontend/src/App.upload.test.js             2  （轮询到 ready、失败原因可见）
+frontend/src/Sidebar.test.js               +4  （分页按钮显示/禁用/回调、失败原因）
+frontend/tests/e2e/chat-pipeline.spec.js   +2  （后台索引期间禁用输入框、刷新恢复会话）
+```
+
+本轮之前的测试分布（保留对照）：
+
+```text
 backend/tests/test_conversation_router.py  10  （列表/重命名/删除/越权 404）
 backend/tests/test_legacy_migration.py      8  （计划只读、二次空操作、回填、回滚、外键索引）
 backend/tests/test_rate_limit.py            5  （窗口边界、Retry-After、恢复、独立 key）
-backend/tests/test_chat_router.py          +2  （批量端点不在事件循环内）
-backend/tests/test_rag_service.py          +2  （不可信摘录声明与结束标记）
 frontend/src/chatStream.test.js            11  （SSE 分帧、CRLF、残帧、401、取消）
-frontend/src/Sidebar.test.js               10  （上传、删除确认、重建、重命名键盘交互）
 frontend/src/MessageList.test.js            5  （Markdown、引用展开、streaming/cancelled/error）
 frontend/src/App.streaming.test.js          3  （发送、取消、错误提示）
 ```
@@ -203,17 +225,21 @@ rmdir /s /q "%LOCALAPPDATA%\Temp\pytest-of-LEE"
 
 ### 6.2 未完成部分
 
-- S5/P1-05 异步索引：上传仍在请求内解析与向量化（`KF-006` 剩余部分）。
-- `KF-018` 剩余：当前会话 ID 未写入 URL/存储，刷新后需重新点选；无分享路由。
-- `KF-007`/`KF-009`/`KF-012`/`KF-013`/`KF-014`/`KF-015`/`KF-017` 见 `docs/known_issues.md`。
-- 全栈 E2E（真实 uvicorn + Chroma）与 CI 接线：当前 Playwright 用例打桩 `/api/**`。
-- 提交本轮改动。
+- S6/P1-07 向量治理：cosine、`embedding_model`/`embedding_dim`、零向量策略（`KF-007`）。
+- S7/P2-01 检索评估：golden set、recall@5、MRR（`KF-021`）。
+- `KF-009`（DOCX 表格）、`KF-012`（`google.generativeai` 迁移）、`KF-014`（Docker 未验证）、`KF-015`（真实模型未验证）、`KF-017`（锁文件）见 `docs/known_issues.md`。
+- 全栈 E2E（真实 uvicorn + Chroma）：当前 Playwright 用例打桩 `/api/**`，归 `KF-021` 的前置条件。
+- CI 尚未在 GitHub 上真实运行过（仓库无远端）；本地已逐条执行 job 中的命令。
+- 索引没有取消、优先级与断点续跑；多 worker 无全局并发上限（ADR-005 §5）。
 
 ### 6.3 不能声称的能力
 
 - 不能声称“已支持生产级多用户安全使用”（无 RBAC、限流为进程内、令牌无服务端吊销）。
 - 不能声称“浏览器主流程已端到端验收”：Playwright 用例打桩后端，真实后端 + 真实模型的点击链路仍未跑。
 - 不能声称“Docker 可部署”。
+- 不能声称“CI 已跑通”：工作流已写好并在本地逐条验证命令，但仓库无远端，尚未在 GitHub 上执行。
+- 不能声称“检索质量已达标”：没有 golden set 或任何召回指标（KF-021）。
+- 不能声称“后台任务可靠”：进程重启会丢任务，靠启动回收 + 手动 Reindex 兜底，没有重试或取消（ADR-005 §5）。
 - 不能声称“流式首 token P95 已达标”：无可用模型 Key，未采集延迟数据，指标归 P4-03。
 - 不能声称“真实模型问答已验证”。
 - 不能声称“提示注入已被彻底防住”：当前是 prompt 层声明 + 渲染净化，没有对抗样本评测集。
@@ -226,7 +252,7 @@ rmdir /s /q "%LOCALAPPDATA%\Temp\pytest-of-LEE"
 
 1. 注册。
 2. 登录。
-3. 用 Bearer Token 上传文档。
+3. 用 Bearer Token 上传文档（202，随后索引）。
 4. 查询/删除/重建当前用户文档。
 5. 发起当前文档聊天。
 6. 读取当前用户会话。
@@ -238,13 +264,15 @@ rmdir /s /q "%LOCALAPPDATA%\Temp\pytest-of-LEE"
 当前浏览器端：
 
 - 未登录时只显示登录/注册，登录后侧栏显示邮箱并可退出。
-- 文档侧栏支持上传 PDF/DOCX、选中、删除（二次确认）、重建索引，状态点区分 ready/processing/failed，失败原因可在 tooltip 里看到。
-- 会话侧栏支持打开历史会话、Enter 保存重命名、Escape 取消、删除。
+- 文档侧栏支持上传 PDF/DOCX、选中、删除（二次确认）、重建索引，状态点区分 ready/processing/failed，失败行直接显示原因。
+- 上传后文档显示 `Indexing`，索引完成后自动变 `Ready`，列表超过一页时有「加载更多」。
+- 会话侧栏支持打开历史会话、Enter 保存重命名、Escape 取消、删除，并支持分页。
+- 当前会话写在地址栏 `/chat/{id}?doc={id}`：刷新、书签、分享链接都能打开同一条线程，前进/后退可用。
 - 提问走 `POST /api/chat/stream`，答案逐字出现，可点 `Stop generating` 中断，失败时消息内给出 `Retry`。
 - 答案按 Markdown 渲染（表格、列表、代码块、粗体），引用以可展开芯片显示文档名与页码。
-- 回答进行中禁止切换文档/会话/重命名，避免半途改上下文。
+- 回答进行中禁止切换文档/会话/重命名，避免半途改上下文；索引中的文档也不能提问。
 - 令牌过期或失效时自动清理并回到登录界面，提示会话过期；刷新保持登录。
-- 仍不支持：刷新后恢复"上次打开的会话"、分享会话链接、会话列表分页。
+- 仍不支持：会话搜索、无限滚动（只有「加载更多」）、离线缓存。
 
 ## 8. 下一阶段建议执行顺序
 
@@ -269,11 +297,13 @@ rmdir /s /q "%LOCALAPPDATA%\Temp\pytest-of-LEE"
 11. ~~P2-04 结构化引用~~：2026-11-24 完成（`SourceChunk`、`[n]` 对齐、引用芯片）。
 12. ~~P2-06 SSE 流式~~：后端与前端消费均完成（ADR-003、事件模型、断连处理、`chatStream.js`）。
 13. ~~P3-02..P3-06 前端切片~~：Markdown 净化渲染、侧栏、可访问性、RTL + Playwright。
-14. RAG 质量：距离阈值策略、上下文 token 预算（`KF-007`）。
-15. S5：ADR-005、后台索引和 jobs、上传移出请求线程（`KF-006` 剩余）。
-16. S6：cosine、embedding metadata、零向量策略。
-17. S7：golden set 与检索指标，同时把 E2E 与 CI 接线（`KF-013`）。
-18. `KF-018` 剩余：会话 ID 进 URL、刷新恢复、侧栏分页。
+14. ~~S5/P1-05 异步索引~~：2026-11-25 完成（ADR-005、`IndexQueue`、202 + 轮询、启动回收）。
+15. ~~KF-018 会话恢复~~：2026-11-25 完成（URL 路由 + 侧栏分页）。
+16. ~~KF-013 CI~~：2026-11-25 完成（三 job + 85% 覆盖率下限）；RAG 评估拆到 KF-021。
+17. S6：cosine、embedding metadata、零向量策略（`KF-007`）。
+18. S7：golden set、recall@5、MRR（`KF-021`），同时补全栈 E2E。
+19. RAG 质量：距离阈值策略、上下文 token 预算（`KF-007`）。
+20. `KF-009` DOCX 表格、`KF-012` `google.genai` 迁移、`KF-017` 依赖锁文件。
 
 ## 9. 交付验收命令
 
@@ -282,7 +312,7 @@ rmdir /s /q "%LOCALAPPDATA%\Temp\pytest-of-LEE"
 ```powershell
 .\.venv\Scripts\python.exe -m ruff check backend
 .\.venv\Scripts\python.exe -m mypy backend/app
-.\.venv\Scripts\python.exe -m pytest
+.\.venv\Scripts\python.exe -m pytest --cov=app --cov-fail-under=85   # 与 CI 同一条
 cd frontend
 npm run lint
 npm test -- --watchAll=false

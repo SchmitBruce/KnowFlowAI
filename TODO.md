@@ -1,12 +1,12 @@
 # TODO
 
-> 最后更新: 2026-11-24 | 当前阶段: Phase 1 收尾（S4 已收口） + P2-04/P2-06/P3-02..P3-06 已完成 | 完整计划见 [DEVELOPMENT_PLAN.md](DEVELOPMENT_PLAN.md)
+> 最后更新: 2026-11-25 | 当前阶段: Phase 1 完成（S1–S5），进入 S6/S7 与 CI 收尾 | 完整计划见 [DEVELOPMENT_PLAN.md](DEVELOPMENT_PLAN.md)
 
 本文档只维护“现在可以执行的任务”。已完成事项和验证结果见 `CHANGELOG.md`，验收标准与切片顺序见开发计划 19 节。
 
 ## 现在就开始
 
-S1/S2/S3 已完成；2026-11-23 收口 KF-001、KF-003、KF-005；2026-11-24 完成 P2-04 结构化引用、P2-06 SSE 流式回答、KF-002 前端认证、KF-004 旧库迁移与 P3-02..P3-06 前端切片。下一项最高优先级是 P1-05/S5（异步索引），因为 KF-006 的上传部分仍未改造。
+S1/S2/S3/S4/S5 全部完成；2026-11-24 完成 P2-04、P2-06、KF-002、KF-004 与 P3-02..P3-06；2026-11-25 完成 KF-006 后台索引、KF-018 会话 URL 与 KF-013 CI。下一项最高优先级是 S6（cosine 与 embedding 版本治理，KF-007），之后 S7 检索评估（KF-021）。
 
 - [x] S4 / P1-06 / KF-002：前端已实现注册、登录、Bearer 注入、401 清理与错误提示；19 个前端用例 + 真实 uvicorn 冒烟通过。
 - [x] S4 / P1-06 / KF-004：新增 SQLite 表重建迁移 `backend/app/db/legacy_migration.py` 与 CLI `scripts/migrate_s2_s3_database.py`，回填 `owner_id`、重建外键与索引、`--apply` 前自动备份；8 个迁移用例通过。
@@ -23,15 +23,15 @@ S1/S2/S3 已完成；2026-11-23 收口 KF-001、KF-003、KF-005；2026-11-24 完
 - [x] P2-06：ADR-003 已接受；`POST /api/chat/stream` 事件序列有单测，断开时部分答案落库。
 - [x] KF-020：prompt 明确标注摘录为不可信数据并有结束标记；渲染走 DOMPurify 净化；2 个 prompt 测试 + 净化测试。
 - [x] KF-010（部分）：限流边界 5 例 + 端点级 429 测试，固定当前单进程语义。
-- [ ] S5 / P1-05：先写 ADR-005，再把解析与索引移出请求线程，提供 `/api/jobs/{id}` 进度查询（KF-006 剩余部分）。
+- [x] S5 / P1-05 / KF-006：ADR-005 已接受；解析与索引移入 `IndexQueue`，上传/重建返回 202，进度复用 `GET /api/documents/{id}`；启动时回收中断任务；6 个队列用例 + 前端轮询 2 例。
 - [ ] S6 / P1-07：按 ADR-001 落地 cosine 显式配置、`embedding_model` 与 `embedding_dim` 记录、跨模型查询拒绝。
-- [ ] S7 / P2-01：建立 golden set，把 recall@5 与 MRR 基线写入 `docs/evaluation/`。
+- [ ] S7 / P2-01：建立 golden set，把 recall@5 与 MRR 基线写入 `docs/evaluation/`（KF-021）。
 
 ## 当前阻塞（挂起，不阻塞主线）
 
 - [ ] 本机未安装 Docker：P0-06 的 `docker compose config`、`docker compose up --build` 与 P0-05 的 Nginx `/api` 反向代理无法验证。解除条件：安装 Docker Desktop 或在有 Docker 的环境执行后回填状态。
 - [ ] 缺少可用的 Gemini/OpenAI Key：P0-08 的“有 Key 问答”验收无法执行。解除条件：拿到 Key 后补做正常引用、无效 Key、模型超时三类路径。
-- [ ] 仓库没有远端：改动只在本地 `codex/p0-verification` 分支。解除条件：创建远端并推送。
+- [ ] 仓库没有远端：改动只在本地 `codex/p0-verification` 分支，`.github/workflows/ci.yml` 尚未真实执行。解除条件：创建远端并推送，确认三个 job 全绿后回填证据。
 
 ## P0 收尾
 
@@ -50,9 +50,9 @@ S1/S2/S3 已完成；2026-11-23 收口 KF-001、KF-003、KF-005；2026-11-24 完
 - [ ] `GET /api/chat/conversation/{id}` 已标记 deprecated，需在兼容期结束后删除并确认前端与文档不再引用。
 - [ ] `services/document_processor.py` 与 `services/rag_service.py` 职责过重，按 `ARCHITECTURE.md` 3.2 的模块边界拆分。
 - [ ] 流式端点没有心跳帧，长静默回答依赖 Nginx `proxy_read_timeout`；需要时再补 keepalive。
-- [ ] Playwright 用例打桩 `/api/**`，还没有对真实 uvicorn + Chroma 的全栈 E2E；等 KF-015 的 Key 问题解除后补一条。
-- [ ] `activeConversationId` 没有写进 URL 或存储，刷新后需要重新点选会话（KF-018 剩余部分）。
-- [ ] 会话侧栏一次最多取 200 条，超出后没有"加载更多"分页入口。
+- [ ] Playwright 用例打桩 `/api/**`，还没有对真实 uvicorn + Chroma 的全栈 E2E；等 KF-015 的 Key 问题解除后补一条（KF-021）。
+- [x] KF-018：会话写入 URL（`/chat/{id}?doc=`），刷新/深链/前进后退可用，侧栏文档与会话都支持「加载更多」。
+- [ ] 索引任务没有取消、优先级与断点续跑；进程重启会丢任务（ADR-005 §5 复审条件）。
 
 ## 环境注意事项
 

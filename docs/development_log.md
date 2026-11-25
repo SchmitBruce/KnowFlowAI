@@ -683,3 +683,59 @@ scripts\check.cmd -SkipFrontend                      -> 139 passed, exit 0（未
 - 坏掉的 `%TEMP%\pytest-of-LEE` 与仓库根 `.pytest_cache` 仍在磁盘上，只是不再被使用；要清掉需要管理员权限。
 - 自动化沙箱会覆盖 `tempfile` 的候选路径，所以 `$env:TEMP` 重定向无效（试过，pytest 仍落回原目录）。这类环境必须用 `PYTEST_BASETEMP`。
 - `check.cmd` 依赖命令行 `-ExecutionPolicy Bypass`；如果组策略强制 AllSigned，仍然会被拒，那时只能签名脚本或走 `check.sh`。
+
+## 15. 2026-11-25 S5 后台索引、会话 URL 与 CI
+
+这一轮把剩下三个"做了一半"的问题收口：KF-006（上传仍同步）、KF-018（刷新丢线程）、KF-013（没有 CI）。三者的共同点是文档里写着"待办"，代码里各留了一半。
+
+### 15.1 任务范围与取舍
+
+| 任务 | 做了什么 | 没做什么 |
+|---|---|---|
+| KF-006 / S5 | ADR-005、`IndexQueue`、上传与重建 202、启动回收、前端轮询 | 取消任务、断点续跑、多 worker 全局并发 |
+| KF-018 | `/chat/{id}?doc=` 路由、刷新恢复、前进后退、侧栏分页 | 会话搜索、无限滚动、离线缓存 |
+| KF-013 | GitHub Actions 三 job、覆盖率 85% 下限 | 全栈 E2E、golden set（拆到 KF-021） |
+
+### 15.2 关键实现选择
+
+**文档行就是任务记录，不建 `jobs` 表。** `documents` 已经有 `status`、`error_message`、`updated_at`，索引又是唯一一种后台任务。再加一张与文档一对一的表，只换来一个更好听的名字和一处一致性风险。ADR-005 把"将来出现与文档无关的任务"写进复审条件，作为这次偷懒的期限。
+
+**进程内线程池，而不是 `BackgroundTasks` 或 Celery。** `BackgroundTasks` 在响应发出后仍占请求线程池的槽位、没有并发上限；Celery 要 broker，与"SQLite + 本地 Chroma"的部署形态不匹配，而且 `DEVELOPMENT_PLAN.md` 本来就写着"ADR-005 之前不引入"。显式线程池至少能限定并发（`INDEX_WORKERS=2`）并按 `document_id` 去重。
+
+**上传返回 202，错误搬到文档状态。** 这是整轮里唯一一个"看起来像退步"的改动：从前 `POST /upload` 会为损坏的 PDF 返回 422，现在返回 202，然后文档变 `failed`。之所以接受：解析失败本来就是异步才知道的事，硬要同步就只能把超时当失败；而前端 P3-03 已经有 `failed` 状态和错误提示，不需要新界面。同步能判定的错误（415/413/400）仍然即时返回。
+
+**进程重启的账要用启动回收来还。** 进程内队列必然丢任务，而数据库里会留下永远 `processing` 的行。`main.py` 的 lifespan 在启动时把它们标成 `failed` 并提示 Reindex——没有这一步，前端会对着一个死任务轮询到 3 分钟上限。
+
+**URL 是唯一真源，不另存一份 localStorage。** 会话内容在服务端，打开的是哪条在 URL 里，浏览器不需要第三份状态。这样刷新、书签、粘贴链接、前进后退都是同一条路径，也不会出现"本地记着 A、地址栏是 B"的漂移。代价是深链依赖静态托管把未知路径回退到 `index.html`，`nginx.conf` 的 `try_files` 与 CRA 开发服务器都满足。
+
+**索引期间禁用输入框，而不是让用户问出空答案。** 文档还在 `processing` 时检索必然为空，回答会变成"我在文档里没找到"。把输入框换成 `Indexing this document…` 比给一个技术正确的坏答案更有用。
+
+### 15.3 验证
+
+```text
+ruff  : All checks passed
+mypy  : 34 source files, no issues
+pytest: 148 passed, coverage 88.5% (threshold 85%)
+eslint: 0 warnings
+jest  : 10 suites / 68 tests
+build : Compiled successfully
+e2e   : 5 passed (15.9s, msedge)
+```
+
+新增：`test_index_queue.py`(6)、文档路由异步语义(+3)、`routing.test.js`(6)、`App.routing.test.js`(5)、`App.upload.test.js`(2)、`Sidebar.test.js`(+4)、E2E(+2)。
+
+### 15.4 踩过的坑
+
+- **测试里"同步队列"会改变响应状态。** 文档路由的 fixture 把 `submit_index_job` 换成了就地执行，于是 202 响应里的 `status` 可能已经是 `ready`。为了让响应不说假话，端点入队后统一 `db.refresh(document)` 再读状态；production 下读到 `processing`，测试里读到 `ready`，两边都真实。
+- **`DocumentService(session, processor)` 会绕过 monkeypatch。** fixture 里先用 `get_document_processor` 打了桩，测试内部又换成 `CorruptProcessor`；就地执行的任务如果显式传了旧 processor，就永远看不到新的。改成 `DocumentService(session)`，让它按模块属性解析。
+- **jsdom 的 `findByText` 默认只等 1 秒。** 轮询间隔是 1.5 秒，断言 `Failed` 时必然超时；改用 `waitFor(..., { timeout: 5000 })` 并注明原因。
+- **E2E 里 `addInitScript` 会在每次导航时执行。** 用它清 `localStorage` 会把刷新后的登录态一并清掉，"刷新恢复会话"根本没法测。改成用 `sessionStorage` 打一个"已清理"标记，只在首次加载清。
+- **Playwright 严格模式会同时匹配文档行和会话行。** `.sidebar-row.is-active .row-title` 命中了两个元素，断言要用 `section[aria-labelledby="conversations-heading"]` 限定范围。
+- **覆盖率基线要自己量。** 先跑 `--cov` 得到 88.5%，再定 85%；拍一个 95% 会让 CI 每天都在和"多写两行防御代码"打架。
+
+### 15.5 未做与后续
+
+- 全栈 E2E：Playwright 仍然打桩 `/api/**`。真实 uvicorn + Chroma 的点击链路要等 KF-015 的 Key 或本地 embedding。
+- 检索评估（KF-021）：没有 golden set，没有 recall@5/MRR。零向量下算这些指标没有意义。
+- CI 尚未在 GitHub 上真实运行（仓库无远端）。本地能做的是 YAML 结构校验 + 逐条执行 job 里的命令。
+- 索引没有取消、优先级、重试退避；多 worker 部署时没有全局并发上限。

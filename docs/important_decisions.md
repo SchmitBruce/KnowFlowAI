@@ -32,7 +32,9 @@
 | SEC-002 | 无 `document_id` 的聊天也必须限制在安全检索范围 | Accepted（2026-11-23） | `chunk_scope`、`RAGService.retrieve` | `owner_id` 为必填关键字参数，fallback 与检索同范围 |
 | SEC-003 | 上传必须做扩展名、MIME、magic bytes 和大小四道校验 | Provisional | 当前工作区上传路由与测试 | 已有代码，但示例配置、前端和完整门禁未同步 |
 | RATE-001 | 单进程内存限流可用于开发基线，生产多实例需重新决策 | Provisional | `rate_limit.py`、`docs/known_issues.md` KF-010 | 不得把当前限流描述为分布式或代理感知限流 |
-| JOB-001 | 解析、embedding 和索引最终移出请求线程 | Planned | `DEVELOPMENT_PLAN.md` P1-05、待写 ADR-005 | 上传仍同步执行；流式聊天已把检索与生成移入线程池（P2-06），批量聊天仍同步 |
+| JOB-001 | 索引在进程内线程池执行，`documents` 行即任务记录 | Accepted（2026-11-25，ADR-005） | [ADR-005](adr/ADR-005-background-indexing.md)、`app/services/index_queue.py` | 上传/重建返回 202，失败落到文档状态；进程重启会丢任务，启动时回收为 failed；多 worker 需重评 |
+| ROUTE-001 | 当前会话由 URL 承载：`/chat/{id}?doc={document_id}` | Accepted（2026-11-25） | `frontend/src/routing.js`、`App.js` | 刷新、深链、前进后退都依赖它；托管必须把未知路径回退到 `index.html` |
+| CI-001 | CI 与本地门禁执行同一组命令，后端覆盖率下限 85% | Accepted（2026-11-25） | `.github/workflows/ci.yml`、`scripts/check.ps1`、`scripts/check.sh` | 3.11/3.13 双版本；E2E 在 CI 用 `E2E_CHANNEL=bundled` |
 | VECTOR-001 | cosine、embedding model/dimension 必须显式治理 | Accepted（方向）+ 未实现 | ADR-001、`DEVELOPMENT_PLAN.md` P1-07 | 当前 Chroma 未显式配置 cosine，零向量兜底违反 ADR |
 | REF-001 | 来源最终升级为结构化引用，页码只能来自解析器 | Accepted（2026-11-24，P2-04） | `app/models/schemas.py` `SourceChunk` | DOCX 页码保持 `null`，历史字符串来源映射为 `document_name` |
 | STREAM-001 | 流式回答采用 Starlette 原生能力，事件语义为 `start/sources/token/error/close` | Accepted（2026-11-24，P2-06） | [ADR-003](adr/ADR-003-streaming-answer-protocol.md) | 不引入 sse-starlette；事件模型单测；断开时落库部分答案 |
@@ -192,6 +194,28 @@
 - 这是提示词层缓解，不是强隔离；没有对抗样本评测集，也没有输出侧过滤。
 - 若将来引入外部 URL 抓取或新的解析器，必须补 SSRF 防护与注入测试，不能沿用当前结论。
 
+### 4.7 后台索引（ADR-005，KF-006）
+
+**事实：**
+
+- `app/services/index_queue.py` 是进程内 `ThreadPoolExecutor`，并发由 `INDEX_WORKERS`（默认 2）控制，按 `document_id` 去重。
+- 任务只带 `document_id`，在独立 session 里重新读取文档并调用 `DocumentService.index_document`；文档已删除则直接跳过。
+- `POST /api/documents/upload` 与 `POST /api/documents/{id}/reindex` 返回 **202**；解析失败不再走 HTTP 错误，而是写 `status=failed` + `error_message`。
+- `main.py` 的 lifespan 在启动时回收上一次进程遗留的 `processing` 行，避免刷新后无限轮询。
+- 前端轮询文档列表（1.5 秒一次，最多 120 次），索引期间禁用输入框。
+
+**代价与约束：**
+
+- 调用方必须理解"202 + 查状态"，不能再用上传响应的状态码判断解析是否成功。
+- 进程崩溃会丢任务，只能靠启动回收 + 用户点 Reindex；没有断点续跑、取消或优先级。
+- 多 worker 部署时每个进程各有一个池，没有全局并发上限。
+
+### 4.8 会话 URL 与 CI 门禁（KF-018 / KF-013）
+
+- 当前会话写在地址栏：`/chat/{conversation_id}?doc={document_id}`。打开会话与 New Chat 用 `pushState`，流式回答新建会话时用 `replaceState`，因此前进/后退可用且不堆历史。
+- 浏览器状态不再另存一份：URL 是唯一真源，服务端是会话内容的唯一真源。刷新即重新拉取，没有本地缓存漂移。
+- CI 的三个 job 与 `scripts/check.*` 执行同一组命令，后端覆盖率下限 85%（当前 88.5%），前端 ESLint 零告警、Jest、生产构建，E2E 用 Playwright 自带 Chromium。
+
 
 ## 5. 尚未决的关键取舍
 
@@ -225,9 +249,9 @@
 
 放弃方案 3 的理由：当前没有归档存储，只读库会带来第二套读取路径。多用户历史库的归属需要人工分批，脚本不做推断。
 
-### 5.3 同步任务如何演进
+### 5.3 同步任务如何演进（已决）
 
-当前上传和聊天仍在请求内完成。计划中的 P1-05 需要先写 ADR-005，比较 FastAPI `BackgroundTasks`、进程内线程池、ARQ/Celery 等方案，并说明进程重启、任务幂等、取消、进度查询和多 worker 的边界。
+2026-11-25 已选定"进程内线程池 + 文档行即任务记录"，详见 [ADR-005](adr/ADR-005-background-indexing.md) 与 4.7。结论是：不引入 Celery/RQ，不建 `jobs` 表，进度由 `GET /api/documents/{id}` 承担；进程重启丢任务的代价由启动回收 + 手动 Reindex 兜住。此条不再属于未决项。
 
 ### 5.4 JWT 存储与前端会话（已决）
 

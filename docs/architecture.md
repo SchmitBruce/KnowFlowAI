@@ -19,7 +19,8 @@
 - ChromaDB 中的 chunk 已写入 `owner_id`，所有读取经 `chunk_scope(owner_id, document_id)`，含无 `document_id` 的全库检索（KF-001）。
 - 聊天请求允许不传 `document_id`；此时仍以 `owner_id` 约束集合，且初始召回为空后的兜底查询继续带该过滤条件。
 - 前端持有 JWT 并注入 `Authorization`，流式请求自行设置请求头（`EventSource` 无法带 Token，见 ADR-003）。
-- 上传仍在请求内同步解析、向量化和模型调用；聊天的单条与批量端点已移入线程池（KF-006 部分完成）。
+- 上传与重建索引只做校验、落盘与入队，解析、embedding 和 Chroma 写在进程内线程池（ADR-005）；聊天单条与批量端点都在线程池里跑（KF-006）。
+- 前端打开的会话写在 URL（`/chat/{id}?doc={document_id}`），刷新与深链由 `GET /api/chat/{id}` 恢复。
 
 ## 2. 当前运行时拓扑
 
@@ -83,7 +84,7 @@ flowchart LR
 
 | 组件 | 当前职责 | 状态 |
 |---|---|---|
-| React SPA | 上传、聊天、新会话、输入状态、错误提示 | 已提交；未集成认证 |
+| React SPA | 认证、上传、文档/会话侧栏、流式聊天、Markdown 渲染、URL 路由 | 已接入 Bearer；浏览器冒烟 5 例 |
 | Nginx | 静态资源、`/api` 代理、gzip、基础安全头 | 已提交；未运行验证 |
 | FastAPI | 路由、依赖注入、生命周期入口 | 已提交 |
 | CORS | 配置化来源白名单；禁止通配符与 credentials 同时启用 | 当前工作区 |
@@ -96,14 +97,17 @@ flowchart LR
 | `POST /api/auth/register` | 创建账号并返回初始 JWT | 公开 |
 | `POST /api/auth/login` | 校验密码并返回 JWT | 公开 |
 | `GET /api/health` | 健康检查 | 公开 |
-| `POST /api/documents/upload` | 校验、落盘、注册、同步索引 | 必须 |
+| `POST /api/documents/upload` | 校验、落盘、注册、入队索引（202） | 必须 |
 | `GET /api/documents` | 当前用户文档分页列表 | 必须 |
-| `GET /api/documents/{id}` | 当前用户文档详情 | 必须 |
+| `GET /api/documents/{id}` | 当前用户文档详情，索引进度也看这里 | 必须 |
 | `DELETE /api/documents/{id}` | 删除向量、文件、关系记录 | 必须 |
-| `POST /api/documents/{id}/reindex` | 删除旧向量并重建 | 必须 |
+| `POST /api/documents/{id}/reindex` | 删除旧向量并入队重建（202） | 必须 |
 | `POST /api/chat/` | 检索、回答、持久化消息 | 必须 |
 | `POST /api/chat/stream` | 同一流程的 SSE 流式版本（ADR-003） | 必须 |
+| `GET /api/chat/` | 当前用户会话分页列表（侧栏） | 必须 |
 | `GET /api/chat/{id}` | 当前用户会话历史 | 必须 |
+| `PATCH /api/chat/{id}` | 重命名会话（1–60 字符） | 必须 |
+| `DELETE /api/chat/{id}` | 删除会话与消息 | 必须 |
 | `GET /api/chat/conversation/{id}` | 兼容别名 | 必须 |
 | `GET /api/documents/list` | 兼容别名 | 必须 |
 
@@ -114,7 +118,8 @@ flowchart LR
 | 服务 | 职责 | 当前边界 |
 |---|---|---|
 | `AuthService` | 注册、密码验证、邮箱规范化 | 不负责 JWT 编解码 |
-| `DocumentService` | 文档注册、状态机、分页、删除、重建索引 | 同步调用 Processor |
+| `DocumentService` | 文档注册、状态机、分页、删除、重建索引的入队准备 | 不在请求内解析；实际索引由队列执行 |
+| `IndexQueue` | 进程内线程池：按 `document_id` 去重、独立 session、启动回收残留任务 | 进程重启丢任务，多 worker 无全局上限（ADR-005） |
 | `DocumentProcessor` | 解析、分块、embedding、Chroma 写入/查询/删除 | 直接依赖 ChromaDB，尚未抽 `VectorStore` 协议 |
 | `ConversationService` | 会话创建、历史读取、消息原子写入 | 按 `owner_id` 查询 |
 | `RAGService` | 查询改写、检索、上下文编号拼装、模型回退、结构化引用、流式 token | 批量与流式共用 `retrieve` / `_build_prompt`；返回 `SourceChunk`，`[n]` 与数组下标同源生成 |
@@ -269,20 +274,22 @@ POST /api/documents/upload
   -> MIME 声明校验
   -> 创建 processing 文档记录
   -> 分块读写文件，同时检查大小和 magic bytes
-  -> ParserRegistry 选择解析器
-  -> 页级分块
-  -> 逐 chunk 生成 embedding
-  -> 写入 Chroma
-  -> 数据库更新 ready/page_count/chunk_count
+  -> 202 Accepted {status: "processing"}
+  -> IndexQueue.submit(document_id)                       # ADR-005
+       -> ParserRegistry 选择解析器
+       -> 页级分块
+       -> 逐 chunk 生成 embedding
+       -> 写入 Chroma
+       -> 数据库更新 ready/page_count/chunk_count
 ```
 
 失败路径：
 
-- 写入失败、超大、签名错误：删除半成品文件，记录 `failed`。
-- 解析/空文本：记录可读错误。
-- 意外索引异常：数据库写通用错误，完整异常只进日志。
+- 写入失败、超大、签名错误：删除半成品文件，记录 `failed`，请求本身返回 413/415（同步可知）。
+- 解析失败、空文本、索引异常：任务把行标成 `failed` 并写可读原因，**请求已返回 202**；前端轮询读到后显示在侧栏，完整堆栈只进日志。
+- 服务重启：lifespan 把遗留的 `processing` 行标成 `failed`，提示用户 Reindex。
 
-该流程完全在请求线程内完成。大文档会占用一个工作线程较长时间。
+请求线程只做校验、落盘和入队，因此大文档不会再拖住 worker 或触发浏览器超时；代价是错误从 HTTP 状态码搬到文档状态（ADR-005）。
 
 ### 4.3 文档生命周期
 
@@ -331,6 +338,8 @@ DELETE /api/chat/{id}            -> 204，级联删除消息
 
 列表用 `outerjoin` + `count` 一次取出消息数，避免 N+1；`selectinload` 预载文档名，摘要里不需要额外查询。
 
+前端把当前会话放进地址栏（`/chat/{id}?doc={document_id}`），刷新与深链由 `GET /api/chat/{id}` 恢复；打开会话与 New Chat 用 `pushState`（前进/后退可用），流式回答新建会话时用 `replaceState`（不堆历史）。
+
 当前 RAG：
 
 ```text
@@ -377,19 +386,22 @@ SQLite 必须启用外键才可依赖级联，当前 engine 已监听连接执�
 | `.doc` | 415 |
 | MIME 或 magic bytes 不匹配 | 415 |
 | 超大文件 | 413 |
-| 损坏文档 | 422 |
-| 无可提取文本 | 400 |
-| 聊天/索引意外异常 | 500 通用文案，详细堆栈只进日志 |
+| 上传时签名/MIME 不符 | 415 |
+| 解析失败或无可提取文本 | 202 + 文档 `failed`（原因在 `error_message`） |
+| 索引中重复重建 | 409 |
+| 队列已关闭（进程正在退出） | 503 + 文档 `failed` |
+| 聊天/索引意外异常 | 500 通用文案（仅同步阶段），详细堆栈只进日志 |
 
 ## 6. 并发与性能边界
 
 - `POST /api/chat/` 与 `POST /api/chat/stream` 的检索与生成都通过 `run_in_threadpool` 执行，不再阻塞事件循环；回归测试用 `asyncio.get_running_loop()` 探针断言这一点。
 - `POST /api/chat/stream` 的检索、token 迭代与持久化都在线程池执行；每个活跃流占用一个 worker 线程与一个短生命周期数据库会话。
-- `POST /api/documents/upload` 是同步函数，FastAPI 会放到线程池；仍会占用线程直到索引完成。
-- Sentence Transformer 首次加载、OpenAI/Gemini 调用、Chroma 写入都是同步操作。
-- 单 worker 下可通过；多 worker、大文档、并发聊天下不满足目标架构。
+- `POST /api/documents/upload` 只做校验、落盘与入队，响应时间与文件大小线性相关，与索引时长无关。
+- 索引在 `IndexQueue` 的 `INDEX_WORKERS` 个线程里跑（默认 2），同一文档不会重复入队；文档被删除后排队任务自动跳过。
+- Sentence Transformer 首次加载、OpenAI/Gemini 调用、Chroma 写入仍然是同步调用，只是不再占用请求线程与事件循环。
+- 单 worker 下可通过；多 worker 时每个进程各有一个索引池，没有全局并发上限。
 - 限流器是进程内 `dict + deque + Lock`，不适用于多实例。
-- 没有任务队列、进度查询、取消或幂等任务状态。
+- 有排队与状态查询，但没有取消、优先级或断点续跑（ADR-005 §5）。
 
 ## 7. 部署拓扑
 
@@ -483,8 +495,8 @@ Browser
 - [ADR-001](adr/ADR-001-vector-store-and-retrieval-stack.md): 保留 Chroma + 自建检索协议，不引入 FAISS/LangChain。
 - [ADR-004](adr/ADR-004-document-conversation-data-model.md): 文档、会话、消息与用户数据模型。
 - [ADR-003](adr/ADR-003-streaming-answer-protocol.md): SSE 流式回答协议，`start`/`sources`/`token`/`error`/`close`。
+- [ADR-005](adr/ADR-005-background-indexing.md): 后台索引，文档行即任务记录，202 + 轮询。
 - 待写：ADR-002 混合检索与重排。
-- 待写：ADR-005 后台任务队列。
 - 待写：ADR-006 对象存储与文档安全。
 - 新发现的用户级向量隔离缺口应优先补 ADR-004 或新增 ADR，不得只改查询参数后静默上线。
 

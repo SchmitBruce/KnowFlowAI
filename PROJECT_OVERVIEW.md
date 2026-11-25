@@ -1,16 +1,17 @@
 # KnowFlow AI 项目总览
 
-> 文档状态: 执行中 | 最后更新: 2026-11-24 | 当前阶段: Phase 1 收尾（S4 已收口）+ Phase 2/3 前端切片完成
+> 文档状态: 执行中 | 最后更新: 2026-11-25 | 当前阶段: Phase 1 完成（S1–S5）+ Phase 2/3 前端切片与 CI 完成
 
 ## 0. 当前结论
 
 - 原始开源项目已经迁入 `backend/`、`frontend/`、`docs/` 和根目录部署文件。
-- S1 页级解析、S2 文档注册表、S3 会话持久化已提交（`b9aa0cb` 之前）；S4 与 P2-04/P2-06 已提交到 `2e279b2`/`fd67409`。
-- S4 已收口：JWT、用户所有权、上传四道校验、进程内限流与旧库迁移（KF-004）齐备，`P1-06` 可标记 Done。
-- 2026-11-24 实测：Ruff 干净、mypy 33 个文件无问题、pytest 139 passed、ESLint 0 告警、Jest 7 suites / 48 tests、生产构建通过。
+- S1 页级解析、S2 文档注册表、S3 会话持久化、S4 认证与上传安全均已提交；P2-04/P2-06 在 `2e279b2`/`fd67409`。
+- S5 已完成：ADR-005 后台索引，上传/重建返回 202，`IndexQueue` 在进程内线程池执行，启动时回收中断任务。
+- 2026-11-25 实测：Ruff 干净、mypy 34 个文件无问题、pytest 148 passed（覆盖率 88.5%）、ESLint 0 告警、Jest 10 suites / 68 tests、生产构建通过、Playwright 5 例通过。
 - `KF-001`（向量跨用户泄漏）已修复：chunk 写入 `owner_id`，所有检索路径强制过滤。
-- 前端主流程可用：注册 → 上传 → 流式问答 → 结构化引用 → 会话管理；Playwright 浏览器冒烟打桩后端，全栈 E2E 仍未跑。
-- Docker/Nginx 与有 Key 模型问答仍受环境阻塞。
+- 前端主流程可用：注册 → 上传 → 后台索引 → 流式问答 → 结构化引用 → 会话 URL 恢复；Playwright 打桩后端，全栈 E2E 仍未跑。
+- CI 已接线（`.github/workflows/ci.yml`），但仓库无远端，尚未在 GitHub 上真实执行。
+- Docker/Nginx 与有 Key 模型问答仍受环境阻塞；检索质量仍无指标（KF-021）。
 
 完整的当前状态、证据和交接顺序见 [docs/project_overview.md](docs/project_overview.md) 与 [docs/current_progress.md](docs/current_progress.md)。
 
@@ -60,14 +61,12 @@ KnowFlow AI 通过文档解析、块级向量化、相关片段检索和大模�
 
 ## 5. 当前仓库状态
 
-截至 2026-11-23：
+截至 2026-11-25：
 
-截至 2026-11-24：
-
-- 当前分支为 `codex/p0-verification`，已提交 HEAD 为 `c494861`；工作区包含未提交的 P3-02..P3-06 与 KF-004/KF-006/KF-010/KF-020 改动。
+- 当前分支为 `codex/p0-verification`；HEAD 以 `git log -1` 为准，工作区状态以 `git status` 为准。
 - 文档解析注册表、页级分块、SQLAlchemy 文档注册表和会话/消息持久化已提交，文档主数据默认写入 `backend/data/knowflow.db`。
-- 认证、所有权、上传校验、限流、旧库迁移与前端主流程均在工作区可运行，质量门禁全绿；剩余最大项是 S5 异步索引。
-- 浏览器端已接入登录/注册、Bearer 注入、流式渲染与会话管理；假想的令牌失效会清空会话并回到登录。
+- 认证、所有权、上传校验、限流、旧库迁移、后台索引与前端主流程均已入库，质量门禁全绿（含 85% 覆盖率下限）。
+- 浏览器端已接入登录/注册、Bearer 注入、流式渲染、会话管理、URL 路由与索引状态轮询；令牌失效会清空会话并回到登录。
 - Docker 未安装，容器启动与 Nginx `/api` 代理仍未运行验证；无可用 Gemini/OpenAI Key，有 Key 问答仍未验证。
 - 跨 Agent 交接入口见 [CODEBUDDY.md](CODEBUDDY.md)、[docs/project_overview.md](docs/project_overview.md) 和 [docs/current_progress.md](docs/current_progress.md)。
 
