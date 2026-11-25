@@ -446,7 +446,7 @@ TypeError: _document() missing 1 required positional argument: 'owner_id'
   - `frontend`：Node 18，`npm ci` + ESLint（`--max-warnings=0`）+ Jest + 生产构建。
   - `e2e`：`npx playwright install --with-deps chromium`，用 `E2E_CHANNEL=bundled` 跑 5 条浏览器冒烟；失败时上传 `playwright-report/` 与 `test-results/`。
 - `scripts/check.ps1` 与 `scripts/check.sh` 的 pytest 带同一套覆盖率参数，本地通过即意味着 CI 的 Python 命令通过。
-- 覆盖率基线 **88.5%**，阈值 **85%**：删掉一个测试文件会失败，正常重构仍有余量。
+- 覆盖率基线 **89.3%**，阈值 **85%**：删掉一个测试文件会失败，正常重构仍有余量。
 - 三种检查在 `pull_request`、`main`/`master`/`codex/**` 推送和手动触发时运行，同一分支的新推送会取消旧运行。
 
 仍未覆盖（见 KF-021）：
@@ -642,6 +642,8 @@ docker compose up --build
 
 - 需要真实 embedding（KF-015 的 Key 或本地模型）才能得到有意义的排序。
 - 在此之前只能做"检索不出错"的测试，不能做"检索够好"的评估。
+
+相关：2026-11-25 修掉了分块不遵守 `chunk_size` 的缺陷（无标点长文与中文页会超出上限两倍），并补了全角句读边界。chunk 边界因此变化，golden set 一旦建立，基线必须在这次修复之后测，不能沿用修复前的数字。
 
 ## 3. 已解决/已验证问题
 

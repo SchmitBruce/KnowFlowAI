@@ -77,6 +77,11 @@
 
 ### Changed
 
+- 2026-11-25: [frontend] 新增 `frontend/src/paging.js`：分页统一按页数拉取（文档 20/页、会话 30/页，最多 10 页），刷新与"加载更多"共用同一实现并单点去重；`data.js` 导出保持不变。
+- 2026-11-25: [frontend] `App.js` 的分页状态由"列表长度"改为"已加载页数"，并用 ref 丢弃过期的刷新结果，避免与"加载更多"互相覆盖；切号/登录时重置分页与轮询计数。
+- 2026-11-25: [frontend] `authErrorMessage` 改为在 `apiErrorMessage` 之上只覆盖 401/409/422/429/503 五条鉴权文案，删掉约 30 行重复映射；用户可见文案不变。
+- 2026-11-25: [frontend] `MessageList` 新增 `loading` 属性，`App` 在深链恢复时先置 `loadingConversation` 再发起请求。
+- 2026-11-25: [documents] 上传格式改为一张 `UPLOAD_FORMATS` 表（MIME 白名单 + magic bytes），新增格式只需改一处。
 - 2026-11-25: [tooling] `scripts/check.ps1` 的 `$ErrorActionPreference` 由 `Stop` 改为 `Continue`，改用退出码判定。原设置在调用方重定向（`.\check.ps1 2>&1 | tee`）时会把原生程序的 stderr（Browserslist、punycode 提示）当作错误记录抛出 `NativeCommandError`，让一次本来成功的构建中断。
 - 2026-11-25: [tooling] `scripts/check.ps1` 与 `check.sh` 支持 `PYTEST_BASETEMP` 直通 `--basetemp`，用于默认临时目录不可用的机器；不设置时保持 pytest 默认行为。
 - 2026-11-25: [KF-006] `POST /api/documents/upload` 与 `POST /api/documents/{id}/reindex` 改为返回 **202**：请求内只做校验、落盘、入队，解析与 embedding 在 `IndexQueue` 执行；`UploadResponse` 新增 `status` 字段。
@@ -136,6 +141,14 @@
 
 ### Fixed
 
+- 2026-11-25: [chunking] 修复分块不遵守 `chunk_size`：无标点长文（表格转储、中文页）会产出两倍于上限的块，导致 embedding 被截断；分块末尾增加硬切兜底，保证每块不超过 `chunk_size`。
+- 2026-11-25: [chunking] 分句边界加入全角 `。！？；`；此前只认 `.!?` + 空格，中文页面等于不做分句。
+- 2026-11-25: [documents] 修复删除与后台索引的竞态：索引中删除文档返回 409，索引任务收尾时重新确认行仍存在，否则清掉刚写入的向量，避免留下孤儿 chunk 被检索命中。
+- 2026-11-25: [index_queue] 修复 `shutdown()` 后被 `cancel_futures` 取消的任务仍留在 `_pending`，导致 `wait_for_idle()` 永远等不到空闲。
+- 2026-11-25: [frontend] 修复侧栏加载超过 100 条文档后，任何刷新都会把列表截断到 100 条的问题；分页改为按已加载页数重拉，刷新与"加载更多"共用 `paging.js`。
+- 2026-11-25: [frontend] 修复打开会话与深链恢复时先闪现"Upload a document and ask questions about it"的问题，改为显示"Loading conversation…"。
+- 2026-11-25: [documents] 上传媒体类型校验改用 `UPLOAD_FORMATS` 单表查询，新增解析格式漏配 content type 时返回 415 而不是 500。
+- 2026-11-25: [docs] 修正 `db/models.py` 中"后台任务尚未建模，S5 到来"的过期描述；`rag_service._filter_results` 的阈值注释由已关闭的 KF-006 改为 KF-007。
 - 2026-11-24: [KF-011] 换文档后前端主动开启新会话，不再触发后端 409；`.doc` 仍在前端被拒。
 - 2026-11-24: [P3-02] 取消生成时若尚未产出任何文本，提示改为"在文本到达前已停止"，不再声称已保存部分答案。
 - 2026-11-24: [KF-011] 前端上传只接受 `.pdf`/`.docx`，与后端 415 规则一致，不再先放行 `.doc` 再由后端拒绝。
@@ -225,6 +238,10 @@
 - 2026-11-24: [P3-06] trace 默认关闭、`E2E_TRACE=1` 才开 `retain-on-failure`：开启时每次运行会留下上百个 screencast/network 分片，反复跑会让 `test-results/` 膨胀。
 - 2026-11-24: [P3-06] 本机 `npx playwright install chromium` 两次失败（CDN：仅创建 `__dirlock`；npm 侧还有一次 safe-delete 拦截），因此改为优先复用系统浏览器：Edge（Windows 预装）→ Chrome → 自带 Chromium，`E2E_CHANNEL` 仍可覆盖。
 - 2026-11-24: [KF-004] 迁移脚本测试 8 例：只读计划、回填并保留行数、外键与索引、重复执行 no-op、未知账号回滚、缺列补默认值、缺库拒绝、空库回滚。
+- 2026-11-25: 后端门禁：`ruff` 通过、`mypy` 34 个 source files 无错、`pytest` 154 passed、覆盖率 89.30%（阈值 85%）。
+- 2026-11-25: 前端门禁：`eslint` 0 告警、`jest` 11 suites / 75 tests passed、生产构建成功（`main` 95.47 kB gzip，+212 B）。
+- 2026-11-25: 浏览器冒烟：`npm run test:e2e` 5 passed（22.6s，msedge）。
+- 2026-11-25: 分块回归实测：`chunk_size=1000` 下 3000 字符无标点文本由"1000 + 2000"改为 4 块且最长 1000；中文长页在 `。` 处断句，最长 987。
 
 ## 变更记录规则
 

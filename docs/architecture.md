@@ -100,7 +100,7 @@ flowchart LR
 | `POST /api/documents/upload` | 校验、落盘、注册、入队索引（202） | 必须 |
 | `GET /api/documents` | 当前用户文档分页列表 | 必须 |
 | `GET /api/documents/{id}` | 当前用户文档详情，索引进度也看这里 | 必须 |
-| `DELETE /api/documents/{id}` | 删除向量、文件、关系记录 | 必须 |
+| `DELETE /api/documents/{id}` | 删除向量、文件、关系记录；索引中返回 409 | 必须 |
 | `POST /api/documents/{id}/reindex` | 删除旧向量并入队重建（202） | 必须 |
 | `POST /api/chat/` | 检索、回答、持久化消息 | 必须 |
 | `POST /api/chat/stream` | 同一流程的 SSE 流式版本（ADR-003） | 必须 |
@@ -389,6 +389,7 @@ SQLite 必须启用外键才可依赖级联，当前 engine 已监听连接执�
 | 上传时签名/MIME 不符 | 415 |
 | 解析失败或无可提取文本 | 202 + 文档 `failed`（原因在 `error_message`） |
 | 索引中重复重建 | 409 |
+| 索引中删除 | 409（避免索引任务在级联删除后又写回向量） |
 | 队列已关闭（进程正在退出） | 503 + 文档 `failed` |
 | 聊天/索引意外异常 | 500 通用文案（仅同步阶段），详细堆栈只进日志 |
 

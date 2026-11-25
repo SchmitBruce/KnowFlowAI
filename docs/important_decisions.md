@@ -214,7 +214,7 @@
 
 - 当前会话写在地址栏：`/chat/{conversation_id}?doc={document_id}`。打开会话与 New Chat 用 `pushState`，流式回答新建会话时用 `replaceState`，因此前进/后退可用且不堆历史。
 - 浏览器状态不再另存一份：URL 是唯一真源，服务端是会话内容的唯一真源。刷新即重新拉取，没有本地缓存漂移。
-- CI 的三个 job 与 `scripts/check.*` 执行同一组命令，后端覆盖率下限 85%（当前 88.5%），前端 ESLint 零告警、Jest、生产构建，E2E 用 Playwright 自带 Chromium。
+- CI 的三个 job 与 `scripts/check.*` 执行同一组命令，后端覆盖率下限 85%（当前 89.3%），前端 ESLint 零告警、Jest、生产构建，E2E 用 Playwright 自带 Chromium。
 
 
 ## 5. 尚未决的关键取舍

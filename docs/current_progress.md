@@ -8,7 +8,7 @@
 
 ## 1. 一句话交接
 
-项目已提交到 S5。2026-11-24 完成 P2-04 结构化引用、P2-06 SSE 流式回答、KF-002 前端认证与 P3-02..P3-06 前端切片；2026-11-25 完成 ADR-005 后台索引（KF-006）、会话 URL 路由与侧栏分页（KF-018）、GitHub Actions CI 与 85% 覆盖率门禁（KF-013）。当前基线 148 backend / 68 frontend / 5 E2E。下一项最高优先级是 S6（cosine 与 embedding 版本治理，KF-007），之后 S7 检索评估（KF-021）。
+项目已提交到 S5。2026-11-24 完成 P2-04 结构化引用、P2-06 SSE 流式回答、KF-002 前端认证与 P3-02..P3-06 前端切片；2026-11-25 完成 ADR-005 后台索引（KF-006）、会话 URL 路由与侧栏分页（KF-018）、GitHub Actions CI 与 85% 覆盖率门禁（KF-013）。当前基线 154 backend / 75 frontend / 5 E2E。下一项最高优先级是 S6（cosine 与 embedding 版本治理，KF-007），之后 S7 检索评估（KF-021）。
 
 ## 2. 全局状态
 
@@ -65,6 +65,15 @@
 
 仍未做：全栈 E2E（真实 uvicorn + Chroma）与检索质量指标，见 KF-021。
 
+### 3.5 本轮入库内容（2026-11-25 代码体检）
+
+一次以稳定性优先的缺陷清理，不改架构、不破坏接口：
+
+- 后端：`page_chunker.py` 硬切兜底 + 中文句读边界；`document_service.py` 索引中禁止删除（409）并在任务收尾校验行是否仍存在；`index_queue.py` 关闭时清空 `_pending`；`documents.py` 合并为 `UPLOAD_FORMATS` 单表。
+- 前端：新增 `paging.js`（按页数重拉 + 单点去重），`App.js` 用页数状态并在切号时重置，`MessageList.js` 增加加载态，`auth.js` 合并重复的错误文案映射。
+- 测试：`test_page_chunking.py`(+3)、`test_document_router.py`(+1)、`test_document_service.py`(+1)、`test_index_queue.py`(+1)、`paging.test.js`(5)、`App.routing.test.js`(+1)、`MessageList.test.js`(+1)。
+
+
 ## 4. 当前质量基线
 
 执行日期：2026-11-25（S5、KF-018、KF-013 收口之后）。
@@ -73,13 +82,13 @@
 |---|---|---|
 | `python -m ruff check backend` | Pass | `All checks passed!` |
 | `python -m mypy backend/app` | Pass | 34 个 source files 无问题 |
-| `python -m pytest` | Pass | 148 passed，覆盖率 88.5%（阈值 85%）；本机默认临时目录不可用时加 `PYTEST_BASETEMP`，见下方环境说明 |
+| `python -m pytest` | Pass | 154 passed，覆盖率 89.3%（阈值 85%）；本机默认临时目录不可用时加 `PYTEST_BASETEMP`，见下方环境说明 |
 | `npm run lint` | Pass | 0 warning（`--max-warnings=0`） |
-| `npm test -- --watchAll=false` | Pass | 10 suites，68 tests |
+| `npm test -- --watchAll=false` | Pass | 11 suites，75 tests |
 | `npm run build` | Pass | React production build compiled successfully |
 | `npm run test:e2e` | Pass | 5 passed（自动用本机 Edge，打桩 `/api/**`）；默认门禁不包含，见 `-RunE2E` |
 | `scripts/check.ps1 -RunE2E` | Pass | 整条门禁退出码 0（ruff/mypy/pytest+cov/eslint/jest/build/E2E）；本机需设 `PYTEST_BASETEMP`，见下方环境说明 |
-| `python -m pytest --cov=app --cov-fail-under=85` | Pass | CI 使用的同一条命令，`Required test coverage of 85% reached. Total coverage: 88.50%` |
+| `python -m pytest --cov=app --cov-fail-under=85` | Pass | CI 使用的同一条命令，`Required test coverage of 85% reached. Total coverage: 89.30%` |
 | `docker compose config` | Not run | 本机无 Docker |
 | 真实 Gemini/OpenAI 问答 | Not run | 无可用 Key |
 
@@ -93,6 +102,18 @@ frontend/src/App.routing.test.js            5  （深链恢复、404 清 URL、�
 frontend/src/App.upload.test.js             2  （轮询到 ready、失败原因可见）
 frontend/src/Sidebar.test.js               +4  （分页按钮显示/禁用/回调、失败原因）
 frontend/tests/e2e/chat-pipeline.spec.js   +2  （后台索引期间禁用输入框、刷新恢复会话）
+```
+
+代码体检新增（2026-11-25）：
+
+```text
+backend/tests/test_page_chunking.py        +3  （无标点长文不超过 chunk_size、中文句读、短文本不碎切）
+backend/tests/test_document_router.py      +1  （索引中删除返回 409）
+backend/tests/test_document_service.py     +1  （索引期间行消失后清掉刚写的 chunk）
+backend/tests/test_index_queue.py          +1  （关闭后 pending 清空，wait_for_idle 不再挂住）
+frontend/src/paging.test.js                 5  （按页重拉、跨页去重、页数上限、异常入参、会话偏移）
+frontend/src/App.routing.test.js           +1  （深链解析期间显示加载态而非上传引导）
+frontend/src/MessageList.test.js           +1  （loading 属性不渲染欢迎页）
 ```
 
 本轮之前的测试分布（保留对照）：

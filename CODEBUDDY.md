@@ -25,7 +25,7 @@
 
 ## 2. 项目一句话
 
-KnowFlow AI 是一个基于 FastAPI、React、SQLite、ChromaDB 的 PDF/DOCX 文档问答项目。S1–S5 已完成：解析、文档注册表、会话持久化、JWT/所有权/上传安全/限流、后台索引（ADR-005）。前端主流程（注册 → 上传 → 后台索引 → 流式问答 → 结构化引用 → 会话 URL 恢复）可用；当前门禁 148 backend / 68 frontend / 5 E2E 通过，CI 已接线。剩余大头是 S6 向量治理、S7 检索评估与部署可观测性。
+KnowFlow AI 是一个基于 FastAPI、React、SQLite、ChromaDB 的 PDF/DOCX 文档问答项目。S1–S5 已完成：解析、文档注册表、会话持久化、JWT/所有权/上传安全/限流、后台索引（ADR-005）。前端主流程（注册 → 上传 → 后台索引 → 流式问答 → 结构化引用 → 会话 URL 恢复）可用；当前门禁 154 backend / 75 frontend / 5 E2E 通过，CI 已接线。剩余大头是 S6 向量治理、S7 检索评估与部署可观测性。
 
 ## 3. 当前绝对不可声称的能力
 
@@ -106,6 +106,7 @@ git log -5 --oneline
 | `backend/app/services/conversation_service.py` | 会话与消息持久化、列表/重命名/删除 | 按 owner 查询；切换文档返回 409 |
 | `frontend/src/App.js` | 编排层：会话/文档/流式状态、URL 同步、索引轮询 | 只做编排，渲染细节在各组件 |
 | `frontend/src/routing.js` | `/chat/{id}?doc=` 解析与写入 | URL 是当前会话的唯一真源，别再加第二份状态 |
+| `frontend/src/paging.js` | 侧栏分页：按页数拉取并去重 | 后端 `page_size` 上限 100，刷新必须按已加载页数重拉 |
 | `frontend/src/auth.js` | 会话存储、Axios 实例、401 处理 | 令牌存 `localStorage`，代价见 AUTH-002 |
 | `frontend/src/chatStream.js` | `fetch` + `ReadableStream` 解析 SSE | 分帧逻辑有 11 个用例，改动必须补测 |
 | `frontend/src/Markdown.js` | `marked` + `DOMPurify` 净化 | 任何 `FORBID_TAGS` 放宽都要评审 |

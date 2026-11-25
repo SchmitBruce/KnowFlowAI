@@ -263,7 +263,7 @@ $env:PYTEST_BASETEMP = "E:/YourPath/.pytest_tmp/run-$(Get-Date -Format HHmmss)"
 
 Use forward slashes, and do not reuse one basetemp directory: pytest empties it at the start of every run, so a directory that cannot be deleted fails every run after the first. The gate leaves the location alone unless `PYTEST_BASETEMP` is set.
 
-Last recorded run (2026-11-25): Ruff clean, mypy 34 source files clean, pytest 148 passed with 88.5% coverage, ESLint 0 warnings, Jest 10 suites / 68 tests, production build compiled, Playwright 5 browser smoke tests passed (Microsoft Edge).
+Last recorded run (2026-11-25): Ruff clean, mypy 34 source files clean, pytest 154 passed with 89.3% coverage, ESLint 0 warnings, Jest 11 suites / 75 tests, production build compiled, Playwright 5 browser smoke tests passed (Microsoft Edge).
 
 Browser smoke test (optional, needs a browser):
 
