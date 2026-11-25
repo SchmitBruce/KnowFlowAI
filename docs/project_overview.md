@@ -8,7 +8,7 @@
 
 ## 1. 项目是什么
 
-KnowFlow AI 是一个面向个人和小团队的文档 RAG 问答应用。用户上传 PDF 或 DOCX，后端解析、分页分块、生成向量并写入 ChromaDB；用户提问时，系统检索文档片段，再由 Gemini、OpenAI 或离线检索模式生成回答。
+KnowFlow AI 是一个面向个人和小团队的文档 RAG 问答应用。用户上传 PDF、DOCX 或 PPTX，后端解析、分页分块、生成向量并写入 ChromaDB；用户提问时，系统检索文档片段，再由 DeepSeek、Gemini、OpenAI 或离线检索模式生成回答。前端提供知识库管理页与基于知识库内容的智能出题页，全部界面文案为中文。
 
 项目来自开源 MVP `ai-document-chatbot-main`，当前目标不是重写，而是在原有 FastAPI、React、ChromaDB 主线上补齐：
 
@@ -25,7 +25,7 @@ KnowFlow AI 是一个面向个人和小团队的文档 RAG 问答应用。用户
 | 后端基础 API | 可用 | 健康检查、认证、文档、聊天路由均存在 |
 | 认证与用户隔离 | 可用，已验收 | JWT 注册/登录、文档与会话 `owner_id` 校验、向量 `owner_id` 过滤、旧库迁移齐备 |
 | 浏览器端完整主流程 | 可用 | 注册 → 上传 → 后台索引轮询 → 流式问答 → 引用 → 会话 URL 恢复；Playwright 5 例打桩后端 |
-| PDF/DOCX 上传与索引 | 后端可用，后台执行 | 上传 202 后由 `IndexQueue` 索引；PDF 有页级信息，DOCX 无页码且表格文本未提取（KF-009） |
+| PDF/DOCX/PPTX 上传与索引 | 后端可用，后台执行 | 上传 202 后由 `IndexQueue` 索引；PDF 有页级信息，DOCX 按显式分页符分逻辑页（无分页符则页码未知），PPTX 以幻灯片序号为页码（KF-009 已修复） |
 | 文档生命周期 | 已提交并通过历史测试 | list/get/delete/reindex 已进入 S2 提交，S4 又加入 `owner_id` 过滤 |
 | 会话与消息持久化 | 已提交并通过历史测试 | 服务重启后可恢复，S4 又加入用户所有权 |
 | 离线检索 | 可用但有质量限制 | 本地 embedding 模型未安装时使用零向量，结果近似入库顺序 |
@@ -45,7 +45,7 @@ KnowFlow AI 是一个面向个人和小团队的文档 RAG 问答应用。用户
 核心用户路径：
 
 1. 注册或登录。
-2. 上传 PDF/DOCX。
+2. 上传 PDF/DOCX/PPTX。
 3. 查看文档状态与索引结果。
 4. 基于当前文档或知识库提问。
 5. 查看带页码和原文依据的回答。
@@ -73,7 +73,8 @@ KnowFlow AI 是一个面向个人和小团队的文档 RAG 问答应用。用户
 
 - `Parser` 协议、`ParserRegistry`，后缀大小写不敏感。
 - `.pdf` 使用 PyMuPDF，保留真实物理页码和空白页对齐。
-- `.docx` 使用 python-docx，提取段落；页码标记为未知。
+- `.docx` 使用 python-docx，按 body 顺序提取段落、表格、文本框与内容控件；显式分页符切分逻辑页并编号，无分页符时整篇为一页且页码未知。
+- `.pptx` 使用 python-pptx，逐页提取文本框、表格与组合形状中的文字，页码为幻灯片序号。
 - `.doc` 明确返回 415，不再错误交给 DOCX 解析器。
 - 按页分块，chunk 不跨页，`chunk_index` 在文档内全局递增。
 - chunk metadata 当前包含 `document_id`、`filename`、`chunk_index`、`upload_date`，PDF 额外包含 `page_number`。
@@ -133,7 +134,7 @@ KnowFlow AI 是一个面向个人和小团队的文档 RAG 问答应用。用户
 | 认证 | PyJWT、`hashlib.scrypt`、HTTP Bearer | S4 当前工作区，未完成验收 |
 | 数据 | SQLAlchemy 2.x、SQLite | 生产 PostgreSQL 尚无迁移方案 |
 | 向量 | ChromaDB 嵌入式持久化 | 当前 `.venv` 为 0.6.3 |
-| 文档解析 | PyMuPDF、python-docx | 不支持 `.doc`、扫描版 PDF OCR |
+| 文档解析 | PyMuPDF、python-docx、python-pptx | 不支持 `.doc`/`.ppt`、扫描版 PDF OCR |
 | embedding | OpenAI、Sentence Transformers、零向量兜底 | 当前环境未安装本地模型，会走零向量 |
 | 生成 | Google Generative AI、OpenAI | `google.generativeai` 已停止维护 |
 | 前端 | React 18、Create React App、Axios、Jest、ESLint | 没有 TypeScript、RTL、E2E 或状态管理库 |
@@ -156,7 +157,7 @@ KnowFlowAi/
     app/
       core/                 配置、日志、中间件、认证依赖、限流
       db/                   SQLAlchemy engine、session、ORM 模型
-      parsers/              PDF/DOCX 解析器与注册表
+      parsers/              PDF/DOCX/PPTX 解析器与注册表
       chunking/             页级分块
       services/             文档、会话、认证、RAG
       routers/              auth、documents、chat

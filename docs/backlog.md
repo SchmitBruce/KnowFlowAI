@@ -71,10 +71,11 @@
 | 功能 | 状态 | 缺失 / 需改进 | 影响范围 | 优先级 | 判断依据 |
 |---|---|---|---|---|---|
 | PDF 解析与页级分块 | Done | 无（本轮修掉超 `chunk_size` 与中文不分句两个缺陷） | 已闭环 | — | `app/chunking/page_chunker.py` 末尾硬切兜底 + 全角句读；`test_page_chunking.py` 新增 3 例；实测 `chunk_size=1000` 时中文长页最长 987 |
-| DOCX 解析 | Partial | 只遍历 `paragraphs`，表格、页眉页脚丢失；DOCX 无物理页码 | Word 表格类文档内容缺失，引用页码只能显示"未知" | P1 | `KF-009`；`app/parsers/docx.py` 仅读段落；`P1-01` 验收未含表格 |
+| DOCX 解析 | Done（页眉页脚除外） | 按 body 顺序提取段落/表格/文本框/内容控件，显式分页符切逻辑页；页眉页脚刻意不读，OCR 不支持 | 已闭环 | — | `KF-009` 已修复；`test_parsers.py` 表格分页与文本框去重回归；`scripts/smoke_knowledge.py` 真实 3 页 DOCX 验证 |
+| PPTX 解析 | Done | 每页幻灯片一个 PageText，提取文本框/表格/组合形状，页码即幻灯片序号 | 已闭环 | — | `app/parsers/pptx.py`；上传格式表 `.pptx`（PK 头）；`scripts/smoke_knowledge.py` 2 页 PPTX 预览含两页文字 |
 | 索引任务可靠性 | Partial | 进程内线程池；重启丢任务；无取消、优先级、断点续跑 | 批量导入时任务会丢，需手工 Reindex | P1 | `ADR-005` §5 复审条件；本轮真实杀进程验证"启动回收把 `processing` 标 `failed` 且带 interrupted 说明"有效 |
 | 上传安全（MIME / magic bytes / 大小 / 路径穿越） | Done | 无 | 已闭环 | — | 本轮 36 项真实链路冒烟（临时脚本，未入库）：错误 MIME 415、伪造 magic 415、`../../evil.pdf` 未写出上传目录、存储名为服务端生成 |
-| 文档预览与 OCR | Todo | 无原文预览；扫描版 PDF 无 OCR | 图片型 PDF 上传后"索引成功但问不出内容" | P2 | `REDEVELOPMENT_PLAN.md` 现状表标"无 OCR"；`REDEVELOPMENT_PLAN.md` 的非目标未排除 OCR，故不算越界需求 |
+| 文档预览与 OCR | Partial | 原文预览已上线（`GET /api/documents/{id}/preview`，前端抽屉逐页展示，2 万字符截断）；扫描版 PDF 无 OCR | 图片型 PDF 上传后"索引成功但问不出内容" | P2 | OCR 仍缺；`REDEVELOPMENT_PLAN.md` 的非目标未排除 OCR，故不算越界需求 |
 
 ## 5. M3 向量治理（S6）
 
@@ -91,7 +92,9 @@
 | 会话持久化 + URL 恢复 | Done | 无 | 已闭环 | — | `KF-018`；`frontend/src/routing.js` + `App.routing.test.js` 5 例；本轮 Playwright"刷新后恢复同一会话"通过 |
 | 单文档问答 | Done | 一次绑定一个 `document_id` | 已闭环 | — | `App.js` 的 `activeDocumentId` 为单值；`chat.py` 按 `payload.document_id` 限定检索 |
 | 跨文档 / 多文档问答 | **Todo** | 后端 `document_id=None` 已支持全库检索，前端无入口 | 用户无法"在我的所有资料里找"，只能逐文档问 | P1 | `app/routers/chat.py` 对 `document_id` 有判空分支；前端 `App.js` 只维护单个 `activeDocumentId`；文档中未记录此缺口 |
-| 会话/文档搜索 | Todo | 列表只有 `limit`/`offset` | 文档上百后只能翻页找 | P2 | `conversation_service.list_conversations(owner_id, limit, offset)` 无 query 参数；`documents.list_documents` 同理 |
+| 会话/文档搜索 | Partial | 文档列表已支持文件名模糊搜索 + 类型筛选（`GET /api/documents?q=&file_type=`）；会话搜索仍缺 | 会话搜索仍只能翻页找 | P2 | `document_service.list_documents` 有 `query`/`file_type`；`conversation_service.list_conversations` 仍无 query 参数 |
+| 知识库管理页 | Done | `/knowledge`：统计卡片（总数/状态/页数/大小/分块）、搜索 + 类型筛选、上传、删除（确认）、重新索引、逐页预览抽屉、分页 | 已闭环 | — | `frontend/src/KnowledgeView.js` + `KnowledgeView.test.js`（7 例）；后端 `stats`/`preview` 端点见 `test_document_router.py`；E2E 知识库用例通过 |
+| 智能出题 | Done | `/quiz`：范围（单文档/全库）+ 题量 + 难度 → LLM 生成 4 选项中文单选题，作答即时判分、解析与来源页码、成绩单与重做 | 离线无模型时退化为抽取式填空题（有明确提示）；题目不落库、无历史记录 | P2 | `app/services/quiz_service.py` + `/api/quiz/generate`；`test_quiz_service.py`（8 例）/`test_quiz_router.py`（5 例）；真实 DeepSeek 冒烟 3 题中文输出通过 |
 | 认证界面 | Partial | `AuthPanel.js` 覆盖率 **25.58%**，仅有两条 markup 断言 | 登录/注册的失败态、loading 态无组件级回归 | P1 | 本轮 `react-scripts test --coverage` 实测；无 `AuthPanel.test.js`；`App.test.js` 只断言出现 `Sign in` 与 `auth-password` |
 | 文档/会话管理、流式中断、可访问性 | Done | 无 | 已闭环 | — | `P3-03`..`P3-05` Done；jest 11 suites / 75 tests；本轮 E2E 5 例通过 |
 

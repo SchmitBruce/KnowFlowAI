@@ -33,7 +33,7 @@
 | KF-006 | High | Resolved | 上传已移入后台索引队列，聊天与上传都不再占用请求线程（2026-11-25 ADR-005） |
 | KF-007 | Medium | Open | Chroma 未显式 cosine，未记录模型版本，零向量回退静默降质 |
 | KF-008 | Medium | Resolved | 来源仍是字符串，没有结构化页码引用（2026-11-24 P2-04 修复） |
-| KF-009 | Medium | Open | DOCX 只读段落，表格丢失，页码未知 |
+| KF-009 | Medium | Resolved | DOCX 全文解析（表格/文本框/内容控件 + 显式分页符逻辑页）并新增 PPTX 解析（2026-11-25） |
 | KF-010 | Medium | Open | 限流为进程内实现，多 worker/代理场景不可靠 |
 | KF-011 | Medium | Resolved | 前端 `.doc` 不一致与换文档沿用旧会话均已修复（2026-11-24） |
 | KF-012 | Medium | Open | `google.generativeai` 已停止维护 |
@@ -342,21 +342,23 @@ TypeError: _document() missing 1 required positional argument: 'owner_id'
 ## KF-009 DOCX 解析限制
 
 **严重度:** Medium  
-**状态:** Open  
-**影响:** Word 文档表格、页眉页脚和复杂版式内容可能缺失。
+**状态:** Resolved（2026-11-25）  
+**影响:** 此前 Word 表格类文档只会读出第一页的段落，表格、文本框与分页内容全部丢失。
 
-事实：
+原问题：
 
-- `DocxParser` 只遍历 `document.paragraphs`。
-- 没有按正文顺序遍历 table。
+- `DocxParser` 只遍历 `document.paragraphs`（顶层段落），表格单元格、文本框、内容控件里的文字全部丢失。
 - DOCX 无物理分页，page_number 为 `None`。
 
-修复：
+修复（`app/parsers/docx.py` 重写）：
 
-- 按文档 body 顺序提取段落与表格。
-- 为表格定义文本序列化规则。
-- 增加含表格回归测试。
-- 引用页码保持未知，不猜测。
+- 直接遍历 `w:body` XML：段落、表格（含嵌套）、`w:sdt` 内容控件与文本框全部按文档顺序提取；表格行以 `单元格 | 单元格` 序列化。
+- `mc:Fallback` 与修订删除（`w:del`/`w:moveFrom`）内容跳过，避免文本框内容重复或把已删除文字带进索引。
+- 显式分页符（`w:br type="page"`、`w:lastRenderedPageBreak`）切分逻辑页并从 1 编号；完全没有分页符的文档仍保持整篇一页且 `page_number=None`，不为自动分页的结果编造页码。
+- 页眉页脚仍未提取（通常是噪声，刻意排除）；扫描版无 OCR，仍属 P2。
+- 新增 PPTX 解析（`app/parsers/pptx.py`）：每页幻灯片一个 PageText，页码即幻灯片序号，覆盖文本框、表格与组合形状。
+
+验证：`test_parsers.py` 含表格分页 / 文本框去重 / PPTX 三页与空演示等 12 例；`scripts/smoke_knowledge.py` 真实上传 3 页含表格 DOCX 与 2 页 PPTX，预览逐页文本与统计（页数 5）全部通过。
 
 ## KF-010 限流与代理边界
 

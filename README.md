@@ -233,7 +233,7 @@ The React SPA signs in through the two `/api/auth` endpoints, stores the bearer 
 
 Assistant answers are rendered with `marked` and sanitised by DOMPurify before insertion, because document text reaches the DOM (`frontend/src/Markdown.js`). Remote images, scripts, event handlers and inline styles are removed.
 
-Supported upload suffixes are `.pdf` and `.docx`. Legacy `.doc` files return `415` and must be converted before upload.
+Supported upload suffixes are `.pdf`, `.docx` and `.pptx`. Legacy `.doc`/`.ppt` files return `415` and must be converted before upload.
 
 Because indexing is asynchronous, a parse failure no longer changes the upload status code: the document row ends up `failed` with a readable `error_message`, and the sidebar shows it. The SPA polls `GET /api/documents` every 1.5 s while any document is processing (capped at ~3 minutes) and disables the composer until the selected document is ready.
 

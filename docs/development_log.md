@@ -793,3 +793,48 @@ e2e   : 5 passed (22.6s, msedge)
 - 检索阈值策略（KF-007）：`_filter_results` 仍是"命中不足 3 条就退回全部召回"。改它需要 KF-021 的评估集，否则只是换一种猜法。
 - `popstate` 与 `loadingConversation` 的重入：加载中按前进/后退会被忽略，URL 与视图短暂不同步。窗口只有一次请求的时间，修复需要引入导航队列，收益不抵复杂度。
 - 超大列表：侧栏最多加载 10 页（200 文档 / 300 会话），再往下需要虚拟滚动或搜索。
+
+## 17. Word 全文解析、PPT 解析、知识库管理页与智能出题（2026-11-25）
+
+### 17.1 做了什么
+
+- **DOCX 全文解析（KF-009 收口）**：`DocxParser` 从"只读 `document.paragraphs`"改为直接遍历 `w:body` XML。段落、表格（含嵌套）、文本框和 `w:sdt` 内容控件全部按文档顺序提取；表格行序列化为 `单元格 | 单元格`；`mc:Fallback` 与修订删除内容跳过，避免文本框重复。显式分页符（`w:br type="page"`、`w:lastRenderedPageBreak`）切分逻辑页并从 1 编号；没有任何分页符的文档保持整篇一页且 `page_number=None`，不为 Word 的自动分页编造页码。
+- **PPTX 解析**：新增 `app/parsers/pptx.py`（python-pptx），每页幻灯片一个 `PageText`，页码即幻灯片序号；提取文本框、表格与组合形状。注册表加入 `.pptx`，`.ppt` 旧格式给出"另存为 .pptx"提示；上传格式表补 `.pptx` 的 MIME 与 PK 头校验。
+- **知识库管理后端**：`GET /api/documents` 支持 `q`（文件名模糊）与 `file_type`（pdf/docx/pptx）；新增 `GET /api/documents/stats`（总数/状态/页数/大小/分块/按类型）与 `GET /api/documents/{id}/preview`（按需重新解析，2 万字符截断并标记 `truncated`）。
+- **出题后端**：新增 `app/services/quiz_service.py` 与 `POST /api/quiz/generate`。上下文不用语义检索（出题要覆盖全文档），而是从存储分块按文档分组、步长抽样、跨文档轮转取 `quiz_context_chunks`（默认 16）；提示词要求只输出 JSON，逐题校验（恰好 4 个互异选项、答案索引在范围内）后丢弃畸形项；无可用模型或解析失败时回退到确定性的抽取式填空题（数字带单位优先挖空，干扰项来自同库术语，不足时字符变异），并用 `generated_by` 区分。出题接口有独立限流。
+- **前端**：新增知识库管理页 `/knowledge`（统计卡片、搜索 + 类型筛选、上传、删除、重新索引、逐页预览抽屉、分页）与智能出题页 `/quiz`（范围/题量/难度 → 答题卡即时判分 + 解析 + 来源页码 → 成绩单 + 重做/重新出题）；侧栏加页面导航。**全部界面文案（含按钮、aria-label、确认框、错误提示）改为中文**；后端用户可见错误文案同步中文化，`auth.js` 的 `apiErrorMessage`/`AUTH_MESSAGES` 全部中文。
+- `RAGService` 系统提示词改为中文并规定"默认用简体中文回答"；新增公开 `complete(prompt, temperature)` 供出题复用 provider 顺序与故障转移。
+- `requirements.txt` 加入 `python-pptx>=0.6.23,<2.0`（已装入 `.venv`）。
+
+### 17.2 为什么这样做
+
+- **页码宁缺毋假**：Word 的物理分页只有打开时才知道。有显式分页符的文档（如 PDF 转存的 Word）按符切页能给出真页码；没有符的文档强行编"第 1 页"会让引用指向错误位置，所以保持 `None`。
+- **出题上下文绕开向量检索**：embedding 仍是零向量（KF-007），语义检索只会按插入顺序返回开头几块；出题需要的是覆盖面，按文档分组 + 步长抽样在无向量依赖的情况下把文档尾部也纳入候选。
+- **测试桩不受新接口影响**：`data.js` 新增的 `getDocumentStats`/`generateQuiz` 等导出会打穿显式 `jest.mock('./data')` 的测试文件，本轮直接把三个 App 测试的 mock 对象补齐，而不是新建模块——这三个文件本来就 mock 了整个模块。
+
+### 17.3 验证
+
+```text
+ruff  : All checks passed!
+mypy  : 37 source files, no issues（新增 pptx/pil 进 follow_imports=skip 白名单，绕开 numpy 13 stub 需要 3.12 语法的问题）
+pytest: 195 passed，coverage 89.63%（阈值 85%）
+jest  : 13 suites / 88 tests，lint 0 warning，build 成功
+e2e   : 7 passed（msedge：原 5 例中文化 + 知识库页 + 出题页）
+冒烟  : scripts/smoke_knowledge.py 24/24——真实 3 页含表格 DOCX 与 2 页 PPTX 上传、
+        预览逐页文本与页码、统计聚合、DeepSeek 3 道中文单选题（2.99s，generated_by=llm）、删除后统计回落
+```
+
+新增用例：`test_parsers.py` 重写（DOCX 表格分页/文本框去重/PPTX 三页/空演示/`.ppt` 提示），`test_quiz_service.py`（8）、`test_quiz_router.py`（5）、`test_document_router.py`（+7：PPTX 上传、搜索/类型筛选、stats、preview、409/404）、`KnowledgeView.test.js`（7）、`QuizView.test.js`（4）、`App.routing.test.js`（+2 视图路由）。
+
+### 17.4 踩过的坑
+
+- **`list_documents` 直调遗留端点时 FastAPI 默认值未解析**：legacy `/list` 复用 `list_documents(...)` 会拿到未解析的 `Query` 对象当 `q` 用，`None` 判断失效。显式传 `q=None, file_type=None` 修复。
+- **QuizQuestion 的 `answer_index` 校验**：字段级 validator 看不到其他字段，改用 `model_validator(mode="after")` 对比 `len(options)`；同时把 options 收紧为恰好 4 个，畸形项直接被 ValidationError 丢弃。
+- **兜底题目挖空选词**：CJK 连续串会把"数据留存期为七年"整体当术语，挖空后问题只剩"____，到期后自动删除"。改为数字带单位优先（"七年"），并过滤答案是子串/超串的干扰项。
+- **e2e 中 `getByText('文档')` 严格模式冲突**：欢迎页标题改为中文后与侧栏"文档"重名，改用 `getByRole('heading', { exact: true })`；知识库列表断言改按 `.doc-name` 定位。
+
+### 17.5 没做
+
+- 出题记录落库与历史页：当前一次生成一次作答，刷新即失；若需要"错题本"要加表和接口。
+- 页眉页脚与扫描件 OCR：刻意排除/P2。
+- 知识库页的会话维度搜索：文档搜索已做，会话搜索仍缺（backlog M4）。

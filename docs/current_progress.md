@@ -8,7 +8,7 @@
 
 ## 1. 一句话交接
 
-项目已提交到 S5。2026-11-24 完成 P2-04 结构化引用、P2-06 SSE 流式回答、KF-002 前端认证与 P3-02..P3-06 前端切片；2026-11-25 完成 ADR-005 后台索引（KF-006）、会话 URL 路由与侧栏分页（KF-018）、GitHub Actions CI 与 85% 覆盖率门禁（KF-013）。当前基线 168 backend / 75 frontend / 5 E2E。下一项最高优先级是 S6（cosine 与 embedding 版本治理，KF-007），之后 S7 检索评估（KF-021）。
+项目已提交到 S5。2026-11-24 完成 P2-04 结构化引用、P2-06 SSE 流式回答、KF-002 前端认证与 P3-02..P3-06 前端切片；2026-11-25 完成 ADR-005 后台索引（KF-006）、会话 URL 路由与侧栏分页（KF-018）、GitHub Actions CI 与 85% 覆盖率门禁（KF-013）、DeepSeek 接入（KF-015），并新增 Word 全文解析 + PPT 解析（KF-009）、知识库管理页与智能出题页（界面全部中文化）。当前基线 195 backend / 88 frontend / 7 E2E。下一项最高优先级是 S6（cosine 与 embedding 版本治理，KF-007），之后 S7 检索评估（KF-021）。
 
 ## 2. 全局状态
 
@@ -30,6 +30,10 @@
 | 前端产品化（P3-02..P3-06） | Done | 侧栏/文档管理/会话管理/Markdown/取消重试/可访问性 + URL 路由 + 分页 |
 | KF-018 会话 URL | Done | `/chat/{id}?doc=`，刷新/深链/前进后退可用，2026-11-25 |
 | KF-013 CI | Done | `.github/workflows/ci.yml` 三 job + 覆盖率 85% 下限，2026-11-25 |
+| KF-009 Word/PPT 全文解析 | Done | DOCX 按 body 顺序提取段落/表格/文本框/内容控件 + 显式分页符逻辑页；PPTX 逐页提取；2026-11-25 |
+| 知识库管理页 `/knowledge` | Done | 统计、搜索/类型筛选、上传/删除/重建索引、逐页预览、分页；后端 `stats`/`preview` 端点 |
+| 智能出题 `/quiz` | Done | `/api/quiz/generate`：LLM 生成中文单选题 + 离线抽取式兜底；前端答题判分/解析/成绩单 |
+| 界面中文化 | Done | 前端全部文案（按钮/提示/确认框/aria）与后端用户可见错误均中文 |
 | 部署与可观测性 | Todo/Blocked | Docker 未安装；有 CI，但无指标、备份恢复 |
 
 ## 3. Git 工作区状态
@@ -113,13 +117,13 @@
 |---|---|---|
 | `python -m ruff check backend` | Pass | `All checks passed!` |
 | `python -m mypy backend/app` | Pass | 34 个 source files 无问题 |
-| `python -m pytest` | Pass | 168 passed，覆盖率 89.98%（阈值 85%）；本机默认临时目录不可用时加 `PYTEST_BASETEMP`，见下方环境说明 |
+| `python -m pytest` | Pass | 195 passed，覆盖率 89.63%（阈值 85%）；本机默认临时目录不可用时加 `PYTEST_BASETEMP`，见下方环境说明 |
 | `npm run lint` | Pass | 0 warning（`--max-warnings=0`） |
-| `npm test -- --watchAll=false` | Pass | 11 suites，75 tests |
+| `npm test -- --watchAll=false` | Pass | 13 suites，88 tests |
 | `npm run build` | Pass | React production build compiled successfully |
-| `npm run test:e2e` | Pass | 5 passed（自动用本机 Edge，打桩 `/api/**`）；默认门禁不包含，见 `-RunE2E` |
+| `npm run test:e2e` | Pass | 7 passed（自动用本机 Edge，打桩 `/api/**`；含知识库页与出题页）；默认门禁不包含，见 `-RunE2E` |
 | `scripts/check.ps1 -RunE2E` | Pass | 整条门禁退出码 0（ruff/mypy/pytest+cov/eslint/jest/build/E2E）；本机需设 `PYTEST_BASETEMP`，见下方环境说明 |
-| `python -m pytest --cov=app --cov-fail-under=85` | Pass | CI 使用的同一条命令，`Required test coverage of 85% reached. Total coverage: 89.98%` |
+| `python -m pytest --cov=app --cov-fail-under=85` | Pass | CI 使用的同一条命令，`Required test coverage of 85% reached. Total coverage: 89.63%` |
 | `docker compose config` | Not run | 本机无 Docker |
 | 真实 Gemini/OpenAI 问答 | Not run | 无可用 Key |
 
@@ -316,7 +320,8 @@ rmdir /s /q "%LOCALAPPDATA%\Temp\pytest-of-LEE"
 当前浏览器端：
 
 - 未登录时只显示登录/注册，登录后侧栏显示邮箱并可退出。
-- 文档侧栏支持上传 PDF/DOCX、选中、删除（二次确认）、重建索引，状态点区分 ready/processing/failed，失败行直接显示原因。
+- 界面全部为中文：导航（对话问答 / 知识库 / 智能出题）、按钮、提示、确认框与错误信息均为中文。
+- 文档侧栏支持上传 PDF/DOCX/PPTX、选中、删除（二次确认）、重建索引，状态点区分 ready/processing/failed，失败行直接显示原因。
 - 上传后文档显示 `Indexing`，索引完成后自动变 `Ready`，列表超过一页时有「加载更多」。
 - 会话侧栏支持打开历史会话、Enter 保存重命名、Escape 取消、删除，并支持分页。
 - 当前会话写在地址栏 `/chat/{id}?doc={id}`：刷新、书签、分享链接都能打开同一条线程，前进/后退可用。
@@ -324,6 +329,8 @@ rmdir /s /q "%LOCALAPPDATA%\Temp\pytest-of-LEE"
 - 答案按 Markdown 渲染（表格、列表、代码块、粗体），引用以可展开芯片显示文档名与页码。
 - 回答进行中禁止切换文档/会话/重命名，避免半途改上下文；索引中的文档也不能提问。
 - 令牌过期或失效时自动清理并回到登录界面，提示会话过期；刷新保持登录。
+- 知识库页（`/knowledge`）提供统计卡片、文件名搜索 + 类型筛选、上传、删除（二次确认）、重建索引、逐页文字预览与分页表格。
+- 出题页（`/quiz`）可从单文档或全库出题，作答即时判分并展示解析与来源页码，结束后给出成绩单，支持重做与重新出题；未配置大模型时退化为抽取式填空题并明确提示。
 - 仍不支持：会话搜索、无限滚动（只有「加载更多」）、离线缓存。
 
 ## 8. 下一阶段建议执行顺序
