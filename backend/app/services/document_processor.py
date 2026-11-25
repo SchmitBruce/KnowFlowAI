@@ -317,6 +317,43 @@ class DocumentProcessor:
             if text
         ]
 
+    def get_chunk_count(self, *, owner_id: str, document_id: str | None = None) -> int:
+        """Number of stored chunks for one owner (optionally one document)."""
+        results = self.collection.get(where=chunk_scope(owner_id, document_id))
+        return len(results.get("ids") or [])
+
+    def get_all_chunks(
+        self,
+        *,
+        owner_id: str,
+        document_id: str | None = None,
+    ) -> list[RetrievedChunk]:
+        """Every stored chunk of one document, in document order.
+
+        Full-document analysis reads this instead of a top-k search: a 28-page
+        deck must reach the model as 28 chunks, not the 8 a ranked query
+        returns. Order is (document_id, chunk_index) so the context follows
+        the pages the reader would see.
+        """
+        results = self.collection.get(
+            where=chunk_scope(owner_id, document_id),
+            include=["documents", "metadatas"],
+        )
+        documents = results.get("documents") or []
+        metadatas = results.get("metadatas") or []
+        chunks: list[tuple[tuple[str, int], RetrievedChunk]] = []
+        for text, metadata in zip(documents, metadatas, strict=False):
+            if not text:
+                continue
+            metadata = dict(metadata or {})
+            tie_break = (
+                str(metadata.get("document_id") or ""),
+                int(metadata.get("chunk_index") or 0),
+            )
+            chunks.append((tie_break, RetrievedChunk(text=text, metadata=metadata)))
+        chunks.sort(key=lambda item: item[0])
+        return [chunk for _, chunk in chunks]
+
     def search_documents(
         self,
         query: str,

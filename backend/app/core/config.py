@@ -88,6 +88,10 @@ class Settings(BaseSettings):
     default_search_results: int = Field(default=8, gt=0)
     question_search_results: int = Field(default=12, gt=0)
     broad_search_results: int = Field(default=15, gt=0)
+    # Documents at or below this chunk count are always analysed in full: every
+    # stored chunk enters the context, so the answer covers all pages instead
+    # of the retrieval top-k (which silently dropped everything past 8 chunks).
+    full_document_chunk_limit: int = Field(default=40, ge=1, le=400)
     # Characters kept per citation snippet (P2-04). Long enough to recognise a
     # passage, short enough that a conversation payload stays small.
     source_snippet_chars: int = Field(default=280, ge=40, le=2000)

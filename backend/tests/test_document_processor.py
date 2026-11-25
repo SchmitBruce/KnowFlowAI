@@ -133,15 +133,45 @@ class FakeVectorCollection:
         self.get_kwargs: dict[str, Any] | None = None
         self.query_kwargs: dict[str, Any] | None = None
 
+    def _matching(self, where: dict[str, Any] | None) -> list[int]:
+        """Indices whose metadata satisfies a minimal Chroma where filter."""
+        if not where:
+            return list(range(len(self._documents)))
+
+        if "$and" in where:
+            return [
+                index
+                for index in range(len(self._documents))
+                if all(
+                    self._matching_clause(self._metadatas[index], clause)
+                    for clause in where["$and"]
+                )
+            ]
+        return [
+            index
+            for index in range(len(self._documents))
+            if self._matching_clause(self._metadatas[index], where)
+        ]
+
+    @staticmethod
+    def _matching_clause(metadata: dict[str, Any], clause: dict[str, Any]) -> bool:
+        return all(metadata.get(key) == value for key, value in clause.items())
+
     def count(self) -> int:
         return len(self._documents)
 
     def get(self, **kwargs: Any) -> dict[str, Any]:
         self.get_kwargs = kwargs
+        indices = self._matching(kwargs.get("where"))
         return {
-            "documents": list(self._documents),
-            "metadatas": list(self._metadatas),
-            "embeddings": list(self._embeddings),
+            "ids": [f"chunk-{index}" for index in indices],
+            "documents": [self._documents[index] for index in indices],
+            "metadatas": [self._metadatas[index] for index in indices],
+            "embeddings": [
+                self._embeddings[index]
+                for index in indices
+                if index < len(self._embeddings)
+            ],
         }
 
     def query(self, **kwargs: Any) -> dict[str, Any]:
@@ -277,3 +307,43 @@ def test_nonzero_query_embedding_falls_back_when_stored_vectors_are_zero() -> No
     assert collection.query_kwargs is None
     assert collection.get_kwargs is not None
     assert len(hits) == 1
+
+
+def test_get_all_chunks_returns_every_chunk_in_document_order() -> None:
+    # Stored order is scrambled on purpose (chunk_index 2,0,1): full-document
+    # analysis must present the pages in reading order, whatever order Chroma
+    # kept internally.
+    texts = ["第八页", "第一页", "第二页"]
+    metadatas = [
+        _deck_metadata(2, 8),
+        _deck_metadata(0, 1),
+        _deck_metadata(1, 2),
+    ]
+    collection = FakeVectorCollection(
+        texts,
+        metadatas,
+        embeddings=[[0.0, 0.0]] * 3,
+    )
+    processor = _keyword_processor(collection)
+
+    chunks = processor.get_all_chunks(owner_id=OWNER_ID, document_id="deck-1")
+
+    assert collection.get_kwargs["where"] == {
+        "$and": [{"owner_id": OWNER_ID}, {"document_id": "deck-1"}]
+    }
+    assert [chunk.metadata["page_number"] for chunk in chunks] == [1, 2, 8]
+    assert [chunk.metadata["chunk_index"] for chunk in chunks] == [0, 1, 2]
+
+
+def test_get_chunk_count_counts_scoped_chunks() -> None:
+    collection = FakeVectorCollection(
+        ["a", "b"],
+        [
+            _deck_metadata(0, 1),
+            {**_deck_metadata(1, 2), "owner_id": "someone-else"},
+        ],
+    )
+    processor = _keyword_processor(collection)
+
+    assert processor.get_chunk_count(owner_id=OWNER_ID, document_id="deck-1") == 1
+    assert processor.get_chunk_count(owner_id="someone-else") == 1

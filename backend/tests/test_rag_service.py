@@ -30,13 +30,36 @@ def chunk(
 
 
 class FakeProcessor:
-    def __init__(self, chunks: list[RetrievedChunk] | None = None) -> None:
+    def __init__(
+        self,
+        chunks: list[RetrievedChunk] | None = None,
+        *,
+        total_chunks: int | None = None,
+        all_chunks: list[RetrievedChunk] | None = None,
+    ) -> None:
         self.openai_client = None
         self.requested_results: list[int] = []
         self.search_owners: list[str] = []
         self.search_document_ids: list[str | None] = []
         self.fallback_calls: list[tuple[str, str | None, int]] = []
         self.stored_chunks = chunks or []
+        self.total_chunks = total_chunks
+        self.all_chunks = all_chunks if all_chunks is not None else []
+        self.all_chunk_calls: list[tuple[str, str | None]] = []
+        self.search_results: list[RetrievedChunk] = []
+
+    def get_chunk_count(
+        self, *, owner_id: str, document_id: str | None = None
+    ) -> int:
+        if self.total_chunks is not None:
+            return self.total_chunks
+        return 0
+
+    def get_all_chunks(
+        self, *, owner_id: str, document_id: str | None = None
+    ) -> list[RetrievedChunk]:
+        self.all_chunk_calls.append((owner_id, document_id))
+        return list(self.all_chunks)
 
     def search_documents(
         self,
@@ -49,7 +72,7 @@ class FakeProcessor:
         self.requested_results.append(n_results)
         self.search_owners.append(owner_id)
         self.search_document_ids.append(document_id)
-        return []
+        return list(self.search_results)
 
     def list_chunks(
         self,
@@ -398,3 +421,97 @@ def test_stream_answer_raises_when_deepseek_fails_mid_stream() -> None:
 
     with pytest.raises(RuntimeError, match="stream dropped"):
         list(service.stream_answer("How long?", []))
+
+
+# --- full-document coverage (>8-page documents must not be truncated) ---
+
+
+def _deck_chunk(index: int, *, page: int, text: str = "") -> RetrievedChunk:
+    entry = chunk(
+        text or f"第 {page} 页的内容片段 {index}",
+        page=page,
+        chunk_index=index,
+        document_id="deck-1",
+        filename="deck.pptx",
+    )
+    return entry
+
+
+def test_retrieve_returns_every_chunk_for_documents_within_the_full_limit() -> None:
+    # A 12-page deck: 12 chunks stored, all 12 must reach the context —
+    # the old top-k of 8 silently hid the last pages from every answer.
+    all_chunks = [_deck_chunk(index, page=index + 1) for index in range(12)]
+    processor = FakeProcessor(total_chunks=12, all_chunks=all_chunks)
+    service = RAGService(settings=_settings(), processor=processor)
+
+    chunks, coverage = service.retrieve(
+        "总结这份文档", "deck-1", owner_id=OWNER_ID, document_page_count=12
+    )
+
+    assert len(chunks) == 12
+    assert [chunk.metadata["page_number"] for chunk in chunks] == list(range(1, 13))
+    assert processor.requested_results == []  # ranked search never ran
+    assert coverage.complete is True
+    assert (coverage.included_chunks, coverage.total_chunks) == (12, 12)
+    assert coverage.missing_pages == []
+
+
+def test_retrieve_discloses_incomplete_coverage_above_the_full_limit() -> None:
+    # A 60-chunk document cannot fit the full-document mode: the answer must
+    # be told (via the prompt) that it only sees part of the document.
+    top_hits = [_deck_chunk(index, page=index + 1) for index in range(8)]
+    processor = FakeProcessor(total_chunks=60)
+    processor.search_results = top_hits
+    service = RAGService(settings=_settings(), processor=processor)
+
+    chunks, coverage = service.retrieve(
+        "总结这份文档", "deck-1", owner_id=OWNER_ID, document_page_count=60
+    )
+
+    assert len(chunks) == 8
+    assert coverage.complete is False
+    assert (coverage.included_chunks, coverage.total_chunks) == (8, 60)
+
+    prompt = service._build_prompt("总结这份文档", chunks, coverage=coverage)
+    assert "本次分析不完整" in prompt
+    assert "8/60" in prompt
+
+
+def test_prompt_reports_missing_pages_with_their_numbers() -> None:
+    # Page 10's text failed to extract: the context holds pages 1-9 only and
+    # the prompt must name the missing page instead of implying completeness.
+    chunks = [_deck_chunk(index, page=index + 1) for index in range(9)]
+    processor = FakeProcessor(total_chunks=9, all_chunks=chunks)
+    service = RAGService(settings=_settings(), processor=processor)
+
+    _, coverage = service.retrieve(
+        "总结", "deck-1", owner_id=OWNER_ID, document_page_count=10
+    )
+
+    assert coverage.missing_pages == [10]
+    prompt = service._build_prompt("总结", chunks, coverage=coverage)
+    assert "缺失第 10 页" in prompt
+    assert "本次分析不完整" in prompt
+
+
+def test_prompt_announces_full_coverage_when_every_chunk_is_included() -> None:
+    chunks = [_deck_chunk(index, page=index + 1) for index in range(12)]
+    processor = FakeProcessor(total_chunks=12, all_chunks=chunks)
+    service = RAGService(settings=_settings(), processor=processor)
+
+    _, coverage = service.retrieve(
+        "总结", "deck-1", owner_id=OWNER_ID, document_page_count=12
+    )
+
+    prompt = service._build_prompt("总结", chunks, coverage=coverage)
+    assert "本次分析已包含该文档的全部 12 个内容分块" in prompt
+    assert "已读取第 1-12 页" in prompt
+    assert "本次分析不完整" not in prompt
+
+
+def test_page_ranges_collapse_into_compact_labels() -> None:
+    from app.services.rag_service import _format_page_ranges
+
+    assert _format_page_ranges([]) == ""
+    assert _format_page_ranges([4]) == "4"
+    assert _format_page_ranges([1, 2, 3, 7, 9]) == "1-3、7、9"

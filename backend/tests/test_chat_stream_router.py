@@ -43,11 +43,12 @@ class FakeStreamRag:
         document_id: str | None = None,
         *,
         owner_id: str,
-    ) -> list[Any]:
+        document_page_count: int | None = None,
+    ) -> tuple[list[Any], None]:
         self.retrievals.append((message, document_id, owner_id))
         if self.retrieve_error is not None:
             raise self.retrieve_error
-        return []
+        return [], None
 
     def build_sources(self, chunks: list[Any]) -> list[SourceChunk]:
         return [CITED_SOURCE]
@@ -57,6 +58,8 @@ class FakeStreamRag:
         message: str,
         chunks: list[Any],
         history: list[dict[str, str]] | None = None,
+        *,
+        coverage: Any = None,
     ) -> Iterator[str]:
         self.histories.append(list(history or []))
         if self.stream_error is not None:

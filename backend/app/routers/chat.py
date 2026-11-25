@@ -14,7 +14,7 @@ from starlette.responses import StreamingResponse
 from app.core.config import get_settings
 from app.core.dependencies import get_current_user
 from app.db.database import get_db
-from app.db.models import ChatMessage, Conversation, User
+from app.db.models import ChatMessage, Conversation, Document, User
 from app.models.events import (
     FinishReason,
     StreamClosed,
@@ -37,6 +37,7 @@ from app.services.conversation_service import (
     ConversationNotFoundError,
     ConversationService,
 )
+from app.services.document_processor import RetrievedChunk
 from app.services.document_service import DocumentNotFoundError, DocumentService
 from app.services.rag_service import rag_service
 
@@ -226,6 +227,28 @@ def _delete_empty_conversation(
         session.close()
 
 
+def _document_page_count(
+    engine: Engine | Connection,
+    document_id: str | None,
+    *,
+    owner_id: str,
+) -> int | None:
+    """The document's registered page count, for the coverage disclosure."""
+    if document_id is None:
+        return None
+    session = Session(bind=engine)
+    try:
+        document = session.scalar(
+            select(Document).where(
+                Document.id == document_id,
+                Document.owner_id == owner_id,
+            )
+        )
+        return document.page_count if document is not None else None
+    finally:
+        session.close()
+
+
 async def _event_stream(
     *,
     engine: Engine | Connection,
@@ -240,7 +263,7 @@ async def _event_stream(
     """Emit the ADR-003 frame sequence and persist what was generated."""
     yield StreamStarted(conversation_id=conversation_id).to_sse()
 
-    chunks = []
+    chunks: list[RetrievedChunk] = []
     sources: list[SourceChunk] = []
     parts: list[str] = []
     finish_reason: FinishReason = "complete"
@@ -251,8 +274,15 @@ async def _event_stream(
 
     try:
         try:
-            chunks = await run_in_threadpool(
-                rag_service.retrieve, message, document_id, owner_id=owner_id
+            document_page_count = _document_page_count(
+                engine, document_id, owner_id=owner_id
+            )
+            chunks, coverage = await run_in_threadpool(
+                rag_service.retrieve,
+                message,
+                document_id,
+                owner_id=owner_id,
+                document_page_count=document_page_count,
             )
             sources = rag_service.build_sources(chunks)
         except Exception:
@@ -273,7 +303,9 @@ async def _event_stream(
             yield StreamSources(sources=sources).to_sse()
             started_at = time.perf_counter()
             try:
-                token_stream = rag_service.stream_answer(message, chunks, history)
+                token_stream = rag_service.stream_answer(
+                    message, chunks, history, coverage=coverage
+                )
                 async for text in iterate_in_threadpool(token_stream):
                     if first_token_ms is None:
                         first_token_ms = int((time.perf_counter() - started_at) * 1000)
