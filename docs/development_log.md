@@ -876,3 +876,35 @@ pytest : 200 passed，coverage 90.39%（阈值 85%）；ruff / mypy 通过
 
 - KF-007 主体（cosine 空间、embedding 模型版本 metadata、重建脚本）仍开放。
 - 关键词评分是无语义的词面匹配，专有名词改写（如"登录鉴权"查"JWT"）仍靠二元组兜底；真正语义检索需要装 sentence-transformers（约 2GB）或配置 OpenAI embedding。
+
+## 19. 全文档分析模式与覆盖声明（取消"只读 8 页"的静默截断）（2026-11-25）
+
+### 19.1 现象与根因
+
+第 18 节修复了"只命中第 21-28 页"，但用户实测发现分析仍只基于 8 页：回答自述"文档仅包含上述 8 个页面的内容（第 1、2、3、4、5、6、8、14 页）"。
+
+根因：`retrieve` 走的是 `default_search_results=8` 的 top-k 检索——即使排序正确，**上下文也永远只有 8 个 chunk**，28 页 PPT 的其余 20 页从未进入模型。这是设计层的静默截断，不是排序 bug。
+
+### 19.2 修复（三层）
+
+1. **全文档模式**：文档存量 chunk 数 ≤ `full_document_chunk_limit`（默认 40）时，`retrieve` 改用 `DocumentProcessor.get_all_chunks`——全部 chunk 按 (document_id, chunk_index) 文档顺序进入上下文，不做任何 top-k 排序与距离过滤。28 页 PPT（28 chunks）每次提问都完整入模。
+2. **覆盖校验**：`retrieve` 返回 `CoverageInfo`（included/total chunks、覆盖页码、缺失页码）。分页文档在 chunk 数对齐但存在无文本页（解析失败）时强制视为不完整。
+3. **覆盖声明进提示词**：`[Coverage]` 段明确告诉模型能看到什么——完整时声明"已包含全部 N 个内容分块，已读取第 X-Y 页"；不完整时声明"仅 N/M 个分块，缺失第 X 页"并**强制要求**回答中说明"本次分析不完整，仅基于已读取的部分"，不得给出整份文档的完整结论。chat 路由从文档记录取 `page_count` 传入，使"实际页数 vs 已读取页数"可对照。
+
+### 19.3 验证
+
+```text
+门禁  : ruff / mypy 通过；207 passed，coverage 90.66%（阈值 85%）
+真实链路: 28 页 PPT 提问 → 上下文 28/28 chunks（第 1-28 页）→ DeepSeek 4.8s 回答
+         引用 28 个，覆盖此前永远读不到的第 10-13 页（技术特点章节）
+模拟大文档: full_document_chunk_limit=8 时 → 8/28 chunks，缺失第 8-27 页，
+         提示词强制声明"本次分析不完整"
+新增用例: test_rag_service.py +5（≤40 全量返回且不跑检索、>40 降级 + 不完整声明、
+         缺失页码点名、完整声明、页码区间压缩）；test_document_processor.py +2
+         （乱序存储按文档序全量返回、按 scope 计数）
+```
+
+### 19.4 边界与未做
+
+- 超过 40 chunks 的文档（如 300 页 PDF）仍走关键词 top-k + 不完整声明，避免撑爆模型上下文；若需要"分批读完全文"（map-reduce 式总结），属新功能（backlog）。
+- 全库提问（document_id=None）同样享受全文档模式（按 owner 全部 chunk 计数）。

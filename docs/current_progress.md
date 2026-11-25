@@ -8,7 +8,7 @@
 
 ## 1. 一句话交接
 
-项目已提交到 S5。2026-11-24 完成 P2-04 结构化引用、P2-06 SSE 流式回答、KF-002 前端认证与 P3-02..P3-06 前端切片；2026-11-25 完成 ADR-005 后台索引（KF-006）、会话 URL 路由与侧栏分页（KF-018）、GitHub Actions CI 与 85% 覆盖率门禁（KF-013）、DeepSeek 接入（KF-015），并新增 Word 全文解析 + PPT 解析（KF-009）、知识库管理页与智能出题页（界面全部中文化）。当前基线 200 backend / 88 frontend / 7 E2E；零向量检索已降级为关键词评分（KF-007 缓解，见 development_log 18）。下一项最高优先级是 S6（cosine 与 embedding 版本治理，KF-007），之后 S7 检索评估（KF-021）。
+项目已提交到 S5。2026-11-24 完成 P2-04 结构化引用、P2-06 SSE 流式回答、KF-002 前端认证与 P3-02..P3-06 前端切片；2026-11-25 完成 ADR-005 后台索引（KF-006）、会话 URL 路由与侧栏分页（KF-018）、GitHub Actions CI 与 85% 覆盖率门禁（KF-013）、DeepSeek 接入（KF-015），并新增 Word 全文解析 + PPT 解析（KF-009）、知识库管理页与智能出题页（界面全部中文化）。当前基线 207 backend / 88 frontend / 7 E2E；零向量检索已降级为关键词评分（development_log 18）；≤40 chunks 的文档提问走全文档模式并声明覆盖范围（development_log 19）。下一项最高优先级是 S6（cosine 与 embedding 版本治理，KF-007），之后 S7 检索评估（KF-021）。
 
 ## 2. 全局状态
 
@@ -117,13 +117,13 @@
 |---|---|---|
 | `python -m ruff check backend` | Pass | `All checks passed!` |
 | `python -m mypy backend/app` | Pass | 34 个 source files 无问题 |
-| `python -m pytest` | Pass | 200 passed，覆盖率 90.39%（阈值 85%）；本机默认临时目录不可用时加 `PYTEST_BASETEMP`，见下方环境说明 |
+| `python -m pytest` | Pass | 207 passed，覆盖率 90.66%（阈值 85%）；本机默认临时目录不可用时加 `PYTEST_BASETEMP`，见下方环境说明 |
 | `npm run lint` | Pass | 0 warning（`--max-warnings=0`） |
 | `npm test -- --watchAll=false` | Pass | 13 suites，88 tests |
 | `npm run build` | Pass | React production build compiled successfully |
 | `npm run test:e2e` | Pass | 7 passed（自动用本机 Edge，打桩 `/api/**`；含知识库页与出题页）；默认门禁不包含，见 `-RunE2E` |
 | `scripts/check.ps1 -RunE2E` | Pass | 整条门禁退出码 0（ruff/mypy/pytest+cov/eslint/jest/build/E2E）；本机需设 `PYTEST_BASETEMP`，见下方环境说明 |
-| `python -m pytest --cov=app --cov-fail-under=85` | Pass | CI 使用的同一条命令，`Required test coverage of 85% reached. Total coverage: 90.39%` |
+| `python -m pytest --cov=app --cov-fail-under=85` | Pass | CI 使用的同一条命令，`Required test coverage of 85% reached. Total coverage: 90.66%` |
 | `docker compose config` | Not run | 本机无 Docker |
 | 真实 Gemini/OpenAI 问答 | Not run | 无可用 Key |
 
