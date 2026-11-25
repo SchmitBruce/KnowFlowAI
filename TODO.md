@@ -1,6 +1,6 @@
 # TODO
 
-> 最后更新: 2026-11-25 | 当前阶段: Phase 1 完成（S1–S5），进入 S6/S7 与 CI 收尾 | 完整计划见 [DEVELOPMENT_PLAN.md](DEVELOPMENT_PLAN.md)
+> 最后更新: 2026-11-25 | 当前阶段: Phase 1 完成（S1–S5），进入 S6/S7 与 CI 收尾 | 完整计划见 [DEVELOPMENT_PLAN.md](DEVELOPMENT_PLAN.md) | 能力盘点见 [docs/backlog.md](docs/backlog.md)
 
 本文档只维护“现在可以执行的任务”。已完成事项和验证结果见 `CHANGELOG.md`，验收标准与切片顺序见开发计划 19 节。
 

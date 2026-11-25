@@ -74,6 +74,7 @@
 - 2026-11-25: [KF-018] 新增 `frontend/src/App.upload.test.js`（2 例）：上传后轮询到 `ready`、索引中禁用输入框、失败原因可见。
 - 2026-11-25: [KF-013] 新增 `.github/workflows/ci.yml`：backend（Python 3.11/3.13 矩阵，Ruff + mypy + pytest 覆盖率 85%）、frontend（Node 18，lint + Jest + build）、e2e（Chromium + 5 例冒烟，失败上传产物）。
 - 2026-11-25: [KF-006] `backend/.env.example` 新增 `INDEX_WORKERS`。
+- 2026-11-25: [docs] 新增 `docs/backlog.md`：按 8 个模块盘点 32 项能力的完成度（P0 6 / P1 13 / P2 6 / 已闭环 7），每条标注缺口、影响范围、优先级与判断依据（代码位置、测试结果、文档条目或实测命令），并列出无法确认的部分与建议执行顺序。
 
 ### Changed
 
@@ -149,6 +150,7 @@
 - 2026-11-25: [frontend] 修复打开会话与深链恢复时先闪现"Upload a document and ask questions about it"的问题，改为显示"Loading conversation…"。
 - 2026-11-25: [documents] 上传媒体类型校验改用 `UPLOAD_FORMATS` 单表查询，新增解析格式漏配 content type 时返回 415 而不是 500。
 - 2026-11-25: [docs] 修正 `db/models.py` 中"后台任务尚未建模，S5 到来"的过期描述；`rag_service._filter_results` 的阈值注释由已关闭的 KF-006 改为 KF-007。
+- 2026-11-25: [docs] 修正一批与代码相反的事实描述：`DEVELOPMENT_PLAN.md` 的 P1-01 验收（损坏文件 422 → 202 + 文档 `failed`）、5.1 的实现约定与 §19 的"S4 当前为 In Progress / P1-06 不得标 Done"；`CODEBUDDY.md` §9 补 `UVICORN_LOOP`；`AGENTS.md` 交接快照由"S4 未提交工作区"改为 S1–S5 已入库并附质量基线；`ARCHITECTURE.md` 的 `jobs` 表数据流、2.9"未验收"、§9 的 ADR-005"待写"、缺失的 `Index Queue`；`docs/architecture.md` 头部仍以 `b9aa0cb` 未提交工作区为基线。
 - 2026-11-24: [KF-011] 换文档后前端主动开启新会话，不再触发后端 409；`.doc` 仍在前端被拒。
 - 2026-11-24: [P3-02] 取消生成时若尚未产出任何文本，提示改为"在文本到达前已停止"，不再声称已保存部分答案。
 - 2026-11-24: [KF-011] 前端上传只接受 `.pdf`/`.docx`，与后端 415 规则一致，不再先放行 `.doc` 再由后端拒绝。
@@ -242,6 +244,7 @@
 - 2026-11-25: 前端门禁：`eslint` 0 告警、`jest` 11 suites / 75 tests passed、生产构建成功（`main` 95.47 kB gzip，+212 B）。
 - 2026-11-25: 浏览器冒烟：`npm run test:e2e` 5 passed（22.6s，msedge）。
 - 2026-11-25: 分块回归实测：`chunk_size=1000` 下 3000 字符无标点文本由"1000 + 2000"改为 4 块且最长 1000；中文长页在 `。` 处断句，最长 987。
+- 2026-11-25: 文档一致性核对：逐条 grep 五处旧文案（"S4 尚未通过质量门禁""S4 不得标记为 Done""损坏文件 422（见 5.1）""ADR-005 … 待写""`b9aa0cb` 上的 S4 未提交工作区"），剩余命中只有本文件与 `docs/backlog.md` 里引述"已修"的对照记录。本轮只改文档，未改业务代码，因此未重跑门禁。
 
 ## 变更记录规则
 

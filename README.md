@@ -316,6 +316,7 @@ curl.exe -X POST http://127.0.0.1:8000/api/documents/upload -F "file=@backend/sa
 - [docs/development_log.md](docs/development_log.md)
 - [docs/current_progress.md](docs/current_progress.md)
 - [docs/known_issues.md](docs/known_issues.md)
+- [docs/backlog.md](docs/backlog.md)
 - [docs/important_decisions.md](docs/important_decisions.md)
 - [REDEVELOPMENT_PLAN.md](REDEVELOPMENT_PLAN.md)
 

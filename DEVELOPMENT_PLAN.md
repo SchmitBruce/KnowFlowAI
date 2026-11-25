@@ -128,7 +128,7 @@ ADR 编号沿用 `ARCHITECTURE.md` 9 的预留顺序，新增决策往后追加�
 
 | ID | 任务 | 优先级 | 状态 | 验收标准 |
 |---|---|---|---|---|
-| P1-01 | 解析器注册表与文件校验 | P0 | Done | `Parser` 协议 + 后缀注册表；PDF/DOCX 正确；`.doc` 返回 415；大小写兼容；损坏文件 422（见 5.1） |
+| P1-01 | 解析器注册表与文件校验 | P0 | Done | `Parser` 协议 + 后缀注册表；PDF/DOCX 正确；`.doc` 返回 415；大小写兼容；损坏文件 **202 + 文档 `failed`**（ADR-005 起，见 5.1） |
 | P1-02 | 页级解析与 chunk 页跨度 | P0 | Done | 按页切分且 chunk 不跨页；页码只来自解析结果；跨页合并缺陷已有回归测试（见 5.1） |
 | P1-03 | 文档注册表与 list/delete/reindex | P0 | Done | 文档表 + 三态 status + `error_message` + 分页；删除级联清理 DB、Chroma 与磁盘（见 5.1） |
 | P1-04 | 会话与消息持久化 | P0 | Done | 会话与消息落库；重启后可恢复；首条消息自动生成标题（见 5.1） |
@@ -146,7 +146,7 @@ ADR 编号沿用 `ARCHITECTURE.md` 9 的预留顺序，新增决策往后追加�
 - 抽出 `Parser` 协议：`supports(suffix)` 与 `parse(path) -> ParsedDocument`；`ParsedDocument` 含 `pages: list[PageText]`、`page_count`、`full_text`。
 - PDF 用 PyMuPDF 且改为 `import pymupdf`（`import fitz` 已废弃并告警）；DOCX 用 python-docx。
 - `.doc` 不再静默走 DOCX 解析，直接返回 415 与可读提示，或明确记录需外部转换器的降级路径。
-- 解析失败抛出具体异常类型，由路由映射为 4xx 或 5xx，禁止裸 `except`。
+- 解析失败抛出具体异常类型，由路由映射为 4xx 或 5xx，禁止裸 `except`。**ADR-005 起改为后台索引**：解析失败不回 4xx/5xx，而是把可读原因写到文档 `failed` 状态（上传本身仍是 202）。
 - 测试覆盖：多页 PDF、DOCX、空文档、损坏文件、`.doc`、大写后缀 `.PDF`。
 
 **P1-02 页级解析与 chunk 页跨度**
@@ -456,7 +456,7 @@ S2 已于 2026-11-22 完成：ADR-004 Accepted；新增 SQLAlchemy 文档注册�
 
 S3 已于 2026-11-22 完成：会话与消息持久化、首条消息标题、历史恢复、文档归属校验与失败回滚；后端 pytest 64 passed。下一片为 S4 上传安全与认证限流。
 
-S4 当前为 In Progress：2026-11-23 已收口门禁（Ruff 0 错、pytest 85 passed）、JWT 配置示例与 Chroma 用户隔离；2026-11-24 前端认证已接通（KF-002 Resolved，门禁 113 backend passed / 19 frontend passed）。仍未完成数据库迁移策略（KF-004），因此 `P1-06` 不得标 Done。P4-06 只完成文档层的跨 Agent 知识库，不改变 S4 验收结论。
+S4 已于 2026-11-24 完成：认证、上传四道校验、单进程限流、前端认证与旧库迁移脚本（KF-004）全部入库，`P1-06` 标 Done（实现提交 `2e279b2`）。此后 S5 后台索引于 2026-11-25 完成（ADR-005，`P1-05` Done，上传/重建改 202 + 状态轮询）。当前阶段为 S6 向量治理、S7 检索基线与部署验证，待办优先级见 `docs/backlog.md`。
 
 执行纪律：
 

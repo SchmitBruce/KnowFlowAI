@@ -73,6 +73,25 @@
 - 前端：新增 `paging.js`（按页数重拉 + 单点去重），`App.js` 用页数状态并在切号时重置，`MessageList.js` 增加加载态，`auth.js` 合并重复的错误文案映射。
 - 测试：`test_page_chunking.py`(+3)、`test_document_router.py`(+1)、`test_document_service.py`(+1)、`test_index_queue.py`(+1)、`paging.test.js`(5)、`App.routing.test.js`(+1)、`MessageList.test.js`(+1)。
 
+### 3.6 本轮产出（2026-11-25 全面测试与能力盘点）
+
+本轮不改业务代码，只做验证与盘点：
+
+- 全链路验收：`scripts/check.sh` 退出码 0（154 backend / 89.30% / 11 suites 75 tests / build / E2E 5 例）。
+- 真实链路冒烟（此前从未跑过）：真实 uvicorn + 真实 PDF 上传 + 后台索引轮询 + SSE 流 + 跨用户隔离 + 重启回收，36 项断言全通过。脚本为一次性工具，**未入库**。
+- 新增 `docs/backlog.md`：8 个模块 32 项能力的完成度、优先级与判断依据，并单列"无法确认的部分"。
+- 记录但**未修复**的 4 项发现：前端无覆盖率门禁（实测 71.09%，`AuthPanel.js` 25.58%）、`axios@1.13.2` 命中 3 条 advisory（聚合为 high）、`DEVELOPMENT_PLAN.md` P1-01 的"损坏文件 422"已过期、`CODEBUDDY.md` §9 启动说明缺 `UVICORN_LOOP`（本机照做会 `WinError 10014`）。后两项已在 3.7 修复。
+
+### 3.7 文档一致性修复（2026-11-25）
+
+3.6 记下的"过期文档"集中收口，只改文档、不动业务代码：
+
+- `DEVELOPMENT_PLAN.md`：P1-01 验收列由"损坏文件 422"改为"202 + 文档 `failed`"；5.1 的实现约定补 ADR-005 例外；§19 把"S4 当前为 In Progress、P1-06 不得标 Done"改为 S4/S5 完成记录。
+- `CODEBUDDY.md` §9：补 `UVICORN_LOOP=asyncio:SelectorEventLoop` 与本机 `WinError 10014` 的识别方法，并指回 `ARCHITECTURE.md` 2.4。
+- `AGENTS.md` 头部：交接快照由 2026-11-23 更新为 2026-11-25，删掉"当前工作区包含未提交的 S4 改动"，补质量基线与 `docs/backlog.md` 入口。
+- `ARCHITECTURE.md`：头部状态改为 S1–S5 已入库；拓扑图与 2.1 补 `Index Queue`；2.2 已解决项打删除线并归入 S4/S5；2.5 的 P1-02 限制标注已修；2.6 补"2026-11-25 起 422 → 202 + failed"；2.9 由"未验收"改为"2026-11-24 已验收"并补后台索引行；5.1 数据流删除 `jobs` 表与 `pending`；§6 注明上传实际路径与不引入 `/api/jobs/{id}`；§9 的 ADR-005 由"待写"改为 Accepted 链接。
+- `docs/architecture.md` 头部：快照由 2026-11-23 / `b9aa0cb` 未提交工作区改为 2026-11-25 / S1–S5 已提交并通过门禁，状态标记表去掉对具体提交号的依赖。
+
 
 ## 4. 当前质量基线
 
@@ -311,7 +330,7 @@ rmdir /s /q "%LOCALAPPDATA%\Temp\pytest-of-LEE"
 7. ~~浏览器端主流程点验~~：Playwright 3 例通过（打桩后端）；真实后端 + 真实模型的点击链路仍待 KF-015。
 8. ~~跑完整质量门禁~~：139 backend / 48 frontend / 3 E2E 全绿。
 9. ~~更新 `CHANGELOG.md`、`DEVELOPMENT_PLAN.md`、`TODO.md`~~。
-10. ~~提交 S4 commit~~：`2e279b2`（实现）、`fd67409`（文档）、`c494861`（进度）；本轮改动仍未提交。
+10. ~~提交 S4 commit~~：`2e279b2`（实现）、`fd67409`（文档）、`c494861`（进度）。
 
 ### P2：继续原路线
 

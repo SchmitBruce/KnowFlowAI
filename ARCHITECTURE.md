@@ -1,8 +1,8 @@
 # KnowFlow AI 技术架构
 
-> 文档状态: 执行中 | 最后更新: 2026-11-23 | 说明: 本文档区分“当前实现”“已验证结果”和“目标架构”
+> 文档状态: 执行中 | 最后更新: 2026-11-25 | 说明: 本文档区分“当前实现”“已验证结果”和“目标架构”
 
-当前已提交实现包含 P0 基础治理、S1 页级解析分块、S2 文档注册表和 S3 会话持久化；当前工作区还有未提交的 S4 JWT、所有权、上传校验和限流。S4 尚未通过质量门禁，且 Chroma 检索没有用户边界，不能按多用户安全演示。详细当前拓扑与风险见 [docs/architecture.md](docs/architecture.md) 和 [docs/known_issues.md](docs/known_issues.md)。
+当前已提交实现包含 P0 基础治理与 S1–S5：页级解析分块、文档注册表、会话持久化、JWT 认证与所有权隔离、后台索引（ADR-005）。S4 于 2026-11-24 通过门禁入库，Chroma chunk 已带 `owner_id`（KF-001 Resolved）。本文是治理层概览，逐文件的实际拓扑、请求与错误边界以 [docs/architecture.md](docs/architecture.md) 为准，验证数据见 [docs/current_progress.md](docs/current_progress.md)，风险清单见 [docs/known_issues.md](docs/known_issues.md)。
 
 ## 1. 架构目标
 
@@ -30,7 +30,8 @@ flowchart LR
     C --> G[RAG Service]
     D --> DS[Document Service]
     DS --> DB[(SQLite / PostgreSQL)]
-    DS --> P[Document Processor]
+    DS --> Q[Index Queue / ThreadPool]
+    Q --> P[Document Processor]
     P --> E[Embedding Provider]
     P --> V[(ChromaDB)]
     G --> V
@@ -44,10 +45,11 @@ flowchart LR
 
 | 组件 | 当前职责 |
 |---|---|
-| React SPA | 上传文档、发送消息、展示对话、保存当前 conversation/document ID |
+| React SPA | 上传文档、发送消息、展示对话；当前会话由 URL 持有（`/chat/{id}?doc=`） |
 | FastAPI | 暴露上传、聊天、会话与健康检查 API |
-| Auth Router / Current User | 注册、登录、JWT 校验和请求用户注入；当前工作区未验收 |
-| Document Service | 文档注册表状态机、分页查询、删除级联与重建索引编排 |
+| Auth Router / Current User | 注册、登录、JWT 校验和请求用户注入 |
+| Document Service | 文档注册表状态机、分页查询、删除级联与重建编排；索引中禁止删除 |
+| Index Queue | 进程内 `ThreadPoolExecutor`，按 `INDEX_WORKERS` 调度，文档行即任务记录（ADR-005） |
 | Document Processor | 按页解析、分块、向量生成、Chroma 写入与删除 |
 | RAG Service | 查询预处理、检索、上下文拼装、LLM 调用与回答返回 |
 | Conversation Service | 会话标题、消息顺序、最近历史与事务提交 |
@@ -59,10 +61,10 @@ flowchart LR
 
 ### 2.2 基线主要结构问题
 
-- 当前工作区已有 JWT、上传四道校验和单进程限流，但尚未通过门禁、配置示例、迁移和前端认证未收口。
-- 上传与索引仍同步执行，P1-05 完成前大文档会占用请求线程。
+- ~~当前工作区已有 JWT、上传四道校验和单进程限流，但尚未通过门禁、配置示例、迁移和前端认证未收口。~~ 已由 S4（2026-11-24）修复。
+- ~~上传与索引仍同步执行，P1-05 完成前大文档会占用请求线程。~~ 已由 S5（2026-11-25，ADR-005）修复。
 - Chroma 距离度量和 embedding 模型版本尚未治理，属于 P1-07。
-- Chroma chunk 没有 `owner_id`，不带 `document_id` 的聊天可能跨用户检索，见 KF-001。
+- ~~Chroma chunk 没有 `owner_id`，不带 `document_id` 的聊天可能跨用户检索，见 KF-001。~~ 已由 S4（2026-11-23）修复，现状见 `docs/architecture.md` 3.6。
 
 S2（2026-11-22）已新增文档注册表与生命周期接口，具体实现见 2.7。
 
@@ -74,12 +76,15 @@ S2（2026-11-22）已新增文档注册表与生命周期接口，具体实现�
 
 仍待修复：
 
-- DOCX 的表格文本尚未提取，段落以外的内容会丢失（见 TODO 技术债）。
+- DOCX 的表格文本尚未提取，段落以外的内容会丢失（KF-009）。
 - DOCX 没有分页信息，其 chunk metadata 不含 `page_number`，前端引用需显示为未知页码。
-- S4 的配置示例、旧数据库迁移、前端认证、向量用户隔离和完整回归测试仍未完成。
-- 上传与索引仍同步执行，P1-05 完成前大文档会占用请求线程。
-- Chroma 距离度量和 embedding 模型版本尚未治理，属于 P1-07。
-- 零向量回退仍会静默降低检索质量，和 ADR-001 的要求不一致。
+- Chroma 距离度量和 embedding 模型版本尚未治理，属于 P1-07（KF-007）。
+- 零向量回退仍会静默降低检索质量，和 ADR-001 的要求不一致（KF-007）。
+
+已由 S4（2026-11-24）与 S5（2026-11-25）修复：
+
+- S4 收口：JWT 配置示例、旧库迁移（KF-004）、前端认证、向量用户隔离（KF-001）与完整回归。
+- 上传与索引改为后台线程池执行，上传/重建立即返回 202（ADR-005，KF-006）。
 
 ### 2.3 P0 工程治理实现状态（2026-11-19）
 
@@ -121,14 +126,14 @@ uvicorn 在 Windows 上默认使用 `ProactorEventLoop`。部分 Windows 主机�
 两个已确认的限制：
 
 1. 未安装 `sentence-transformers` 时 embedding 回退为零向量，检索能跑通但没有语义排序，返回顺序实际是入库顺序。
-2. 跨页 PDF 如果文本不足一个 chunk，两页会合并为单条，`_page_number_for_chunk` 只返回首个片段所在页，因此 `page_number` 仍是启发式值，对应 P1-02。
+2. 跨页 PDF 如果文本不足一个 chunk，两页会合并为单条，`_page_number_for_chunk` 只返回首个片段所在页，因此 `page_number` 仍是启发式值，对应 P1-02（已于 2026-11-22 修复，页码只来自解析结果）。
 
 ### 2.6 解析与分块重构（S1，2026-11-22）
 
 | 能力 | 实现 | 验证 |
 |---|---|---|
 | 解析器注册表 | `app/parsers/`：`Parser` 协议、`PdfParser`、`DocxParser`、`ParserRegistry`，后缀大小写不敏感 | 解析器单测 9 例通过 |
-| 错误映射 | `.doc` 返回 415；未知后缀 400；损坏文件 422；无可提取文本 400 | 路由测试覆盖，并断言失败文件被删除 |
+| 错误映射 | `.doc` 返回 415；未知后缀 400；损坏文件 422；无可提取文本 400 | 路由测试覆盖，并断言失败文件被删除。**2026-11-25 起（ADR-005）破坏性解析失败改为 202 + 文档 `failed`** |
 | 页级分块 | `app/chunking/page_chunker.py`：先按页切，再页内递归切，chunk 不跨页 | 两页短文本回归测试证明不再合并 |
 | chunk metadata | `document_id`、`filename`、`chunk_index`（文档内全局递增）、`upload_date`；有真实页码时写 `page_number` | 处理器测试核对页码与下标 |
 | 文本清洗 | PDF 去掉页脚短页码行与每页尾部换行 | 解析器与处理器测试 |
@@ -158,17 +163,20 @@ uvicorn 在 Windows 上默认使用 `ProactorEventLoop`。部分 Windows 主机�
 | 一致性 | RAG 失败时回滚新会话；会话一旦绑定文档不可切换到另一文档 | 失败回滚与 409 测试通过 |
 | 级联删除 | 删除文档时通过 SQLite 外键与 ORM 关系清理会话和消息 | SQLite `PRAGMA foreign_keys=ON` 下测试通过 |
 
-### 2.9 S4 认证与上传安全（当前工作区，未验收）
+### 2.9 S4 认证与上传安全（2026-11-24 已验收）
 
-| 能力 | 当前工作区实现 | 验收状态 |
+下表的"实现"列是 2026-11-23 的记录，"验收状态"列已按 2026-11-24 的实际结果更新。
+
+| 能力 | 实现 | 验收状态 |
 |---|---|---|
-| 用户与认证 | `users` 表、注册/登录、scrypt 密码哈希、HS256 JWT、Bearer 依赖 | 未验收；JWT 示例配置缺失，前端无认证 |
-| 关系数据所有权 | 文档与会话按 `owner_id` 过滤，越权 404 | 覆盖部分路径；旧库无迁移 |
-| 上传安全 | 扩展名、MIME、magic bytes、大小、UUID 文件名和失败清理 | 有测试，但完整门禁未绿 |
-| 限流 | 登录/注册按 IP、上传按用户，内存滑动窗口 | 不跨 worker，无可信代理策略 |
-| 向量所有权 | Chroma chunk 仍无 `owner_id` | 未实现，KF-001 阻断 |
+| 用户与认证 | `users` 表、注册/登录、scrypt 密码哈希、HS256 JWT、Bearer 依赖 | 通过；JWT 配置示例与前端认证已接通 |
+| 关系数据所有权 | 文档与会话按 `owner_id` 过滤，越权 404 | 通过；旧库由 `scripts/migrate_s2_s3_database.py` 迁移（KF-004） |
+| 上传安全 | 扩展名、MIME、magic bytes、大小、UUID 文件名和失败清理 | 通过；`UPLOAD_FORMATS` 单一配置表 |
+| 限流 | 登录/注册按 IP、上传按用户，内存滑动窗口 | 通过；不跨 worker、无可信代理策略（KF-010） |
+| 向量所有权 | Chroma chunk 写入 `owner_id`，读取统一经 `chunk_scope` | 通过（KF-001 Resolved） |
+| 后台索引 | 校验并落盘后入队，立即返回 202；解析失败落到文档 `failed` | 通过（ADR-005，重启残留由 lifespan 回收） |
 
-2026-11-23 后端实测：Ruff 2 个导入顺序错误，pytest 72 passed / 2 failed，mypy 通过。S4 不得标记为 Done。
+2026-11-23 的当时记录：Ruff 2 个导入顺序错误，pytest 72 passed / 2 failed，mypy 通过，因此当日未标记 Done。该问题已随 S4 收口修复，当前门禁 154 backend passed、覆盖率 89.30%。详细实测见 `docs/current_progress.md`。
 
 ## 3. 目标架构
 
@@ -241,8 +249,8 @@ backend/app/
   parsers/     base, pdf, docx, registry                 # 源自 pdf-chat-main 按页解析
   chunking/    page_chunker                              # 源自 pdf-chat-main 分块策略
   retrieval/   base, chroma_store, hybrid                # ADR-001 协议层与 Chroma 实现
-  services/    document_service, chat_service, job_service, summary_service
-  routers/     documents, chat, jobs, auth, health
+  services/    document_service, chat_service, index_queue, summary_service
+  routers/     documents, chat, auth, health
   streaming/   events, sse                               # 源自 pdf-chat-main 事件协议
 ```
 
@@ -256,8 +264,9 @@ documents(id, owner_id, filename, storage_key, size, page_count,
           chunk_count, status, created_at, updated_at)
 conversations(id, owner_id, document_id, title, created_at, updated_at)
 chat_messages(id, conversation_id, role, content, sources_json, created_at)
-jobs(id, document_id, type, status, progress, error, created_at, finished_at)
 ```
+
+ADR-005 决定不引入 `jobs` 表：文档行本身即任务记录，索引进度复用 `documents.status` 与 `error_message`。
 
 向量数据库中的每个 chunk 至少包含：
 
@@ -278,11 +287,11 @@ jobs(id, document_id, type, status, progress, error, created_at, finished_at)
 ### 5.1 文档上传与索引
 
 1. 前端请求上传，服务端校验认证、大小、MIME 和扩展名。
-2. 文件以 UUID 命名保存，元数据写入 `documents`，状态置为 `pending`。
-3. 创建 `jobs` 记录并投递后台任务。
+2. 文件以 UUID 命名保存，元数据写入 `documents`，状态置为 `processing`。
+3. 文档行即任务记录，由进程内索引队列投递后立即返回 202（ADR-005）；不建 `jobs` 表。
 4. Worker 选择解析器，抽取页级文本并记录页跨度。
 5. 分块、去重、生成 embedding，写入向量库。
-6. 更新文档与任务状态；前端通过轮询或 SSE 获取进度。
+6. 更新文档状态为 `ready` 或 `failed`；失败原因写入 `error_message`，前端轮询 `GET /api/documents/{id}` 获取进度。
 
 ### 5.2 问答与引用
 
@@ -313,6 +322,8 @@ jobs(id, document_id, type, status, progress, error, created_at, finished_at)
 | GET | `/metrics` | Prometheus 指标 |
 
 接口变更必须同步更新本文档和 `CHANGELOG.md`。
+
+两点与目标设计的偏离（已由 ADR-005 决定）：上传的实际路径是 `POST /api/documents/upload`；不引入 `GET /api/jobs/{id}`，索引进度复用 `GET /api/documents/{id}`。当前完整接口清单见 [docs/architecture.md](docs/architecture.md) 3.2。
 
 ## 7. 部署架构
 
@@ -348,7 +359,7 @@ jobs(id, document_id, type, status, progress, error, created_at, finished_at)
 | ADR-002 | 混合检索与重排策略 | 待写 | P2-02、P2-03 |
 | [ADR-003](docs/adr/ADR-003-streaming-answer-protocol.md) | 流式回答协议 | Accepted 2026-11-24 | P2-06 |
 | [ADR-004](docs/adr/ADR-004-document-conversation-data-model.md) | 文档、会话与用户数据模型 | Accepted 2026-11-22 | P1-03、P1-04 |
-| ADR-005 | 后台任务队列选型 | 待写 | P1-05 |
+| [ADR-005](docs/adr/ADR-005-background-indexing.md) | 后台索引：文档行即任务记录、202 + 状态轮询 | Accepted 2026-11-25 | P1-05 |
 | ADR-006 | 对象存储与文档安全 | 待写 | P1-06、P4-01 |
 
 新增决策往后追加编号，不复用已废弃编号；完整交付计划见 `DEVELOPMENT_PLAN.md` 1.4。

@@ -16,10 +16,11 @@
 4. `docs/architecture.md`：当前组件边界、数据流和外部依赖。
 5. `docs/current_progress.md`：HEAD、工作区、测试结果和下一片任务。
 6. `docs/known_issues.md`：已确认问题、风险等级和修复验收。
-7. `docs/important_decisions.md`：已接受决策、未决取舍和实现偏差。
-8. `docs/development_log.md`：需求演进、历史提交和证据限制。
-9. `DEVELOPMENT_PLAN.md` 与 `TODO.md`：任务 ID、验收标准和当前可执行事项。
-10. 与任务相关的源码、测试、配置和 ADR。
+7. `docs/backlog.md`：能力完整度盘点，按模块列出的待完善项、优先级与判断依据。
+8. `docs/important_decisions.md`：已接受决策、未决取舍和实现偏差。
+9. `docs/development_log.md`：需求演进、历史提交和证据限制。
+10. `DEVELOPMENT_PLAN.md` 与 `TODO.md`：任务 ID、验收标准和当前可执行事项。
+11. 与任务相关的源码、测试、配置和 ADR。
 
 如果文档与代码冲突，以用户最新要求、当前代码和实际测试为准；完成后修正文档或记录冲突，不能静默忽略。
 
@@ -138,6 +139,14 @@ git log -5 --oneline
 cd E:\KnowFlowAi\backend
 ..\.venv\Scripts\python.exe -m app.main
 ```
+
+如果启动后端口已在监听但**所有请求都没有响应**，服务端日志出现 `Accept failed on a socket` 与 `WinError 10014`，这是 Windows 上 uvicorn 默认 `ProactorEventLoop` 与 Winsock 过滤驱动冲突，不是代码缺陷。在 `backend/.env` 设置后重启即可：
+
+```text
+UVICORN_LOOP=asyncio:SelectorEventLoop
+```
+
+`auto`（默认值）保持 uvicorn 平台默认；Linux、macOS 与容器部署无需修改。原理见 `ARCHITECTURE.md` 2.4，配置项见 `backend/.env.example`。
 
 当前 `backend/.env` 没有有效 JWT 配置。临时验证认证时，只能在当前进程设置随机密钥：
 
