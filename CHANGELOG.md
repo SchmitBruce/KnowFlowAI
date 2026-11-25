@@ -74,6 +74,9 @@
 - 2026-11-25: [KF-018] 新增 `frontend/src/App.upload.test.js`（2 例）：上传后轮询到 `ready`、索引中禁用输入框、失败原因可见。
 - 2026-11-25: [KF-013] 新增 `.github/workflows/ci.yml`：backend（Python 3.11/3.13 矩阵，Ruff + mypy + pytest 覆盖率 85%）、frontend（Node 18，lint + Jest + build）、e2e（Chromium + 5 例冒烟，失败上传产物）。
 - 2026-11-25: [KF-006] `backend/.env.example` 新增 `INDEX_WORKERS`。
+- 2026-11-25: [LLM-001] 新增 DeepSeek 生成 provider：复用 `openai` SDK + `DEEPSEEK_BASE_URL`，不新增依赖；新增 `DEEPSEEK_API_KEY`、`DEEPSEEK_BASE_URL`、`DEEPSEEK_CHAT_MODEL`、`LLM_PROVIDER_ORDER` 配置项。`.env.example` 只留空键名，真实密钥仅写入被忽略的 `backend/.env`。
+- 2026-11-25: [LLM-001] 新增 `scripts/smoke_deepseek.py`：真实 uvicorn + 真实上传 + 批量/流式问答 + 多轮历史的端到端冒烟（23 项断言）。无 provider Key 时自动跳过，数据全部落在 `.pytest_tmp`，不碰开发库。
+- 2026-11-25: [LLM-001] 新增 14 例单测：`test_config.py`（6 例：默认顺序、归一化去重、拼错 provider 报错、空值即离线、SecretStr 掩码、默认端点）与 `test_rag_service.py`（8 例：provider 顺序、失败回退、无 Key 不建客户端、`reasoning_content` 丢弃、中途失败上抛）。
 - 2026-11-25: [docs] 新增 `docs/backlog.md`：按 8 个模块盘点 32 项能力的完成度（P0 6 / P1 13 / P2 6 / 已闭环 7），每条标注缺口、影响范围、优先级与判断依据（代码位置、测试结果、文档条目或实测命令），并列出无法确认的部分与建议执行顺序。
 
 ### Changed
@@ -83,6 +86,7 @@
 - 2026-11-25: [frontend] `authErrorMessage` 改为在 `apiErrorMessage` 之上只覆盖 401/409/422/429/503 五条鉴权文案，删掉约 30 行重复映射；用户可见文案不变。
 - 2026-11-25: [frontend] `MessageList` 新增 `loading` 属性，`App` 在深链恢复时先置 `loadingConversation` 再发起请求。
 - 2026-11-25: [documents] 上传格式改为一张 `UPLOAD_FORMATS` 表（MIME 白名单 + magic bytes），新增格式只需改一处。
+- 2026-11-25: [LLM-001] `RAGService` 的 provider 顺序从硬编码改为按 `LLM_PROVIDER_ORDER` 分派（`_batch_generators` / `_stream_providers`），批量与流式共用同一顺序；DeepSeek 客户端独立于 `DocumentProcessor.openai_client`，避免 embedding 调用打到没有 embedding 端点的服务。
 - 2026-11-25: [tooling] `scripts/check.ps1` 的 `$ErrorActionPreference` 由 `Stop` 改为 `Continue`，改用退出码判定。原设置在调用方重定向（`.\check.ps1 2>&1 | tee`）时会把原生程序的 stderr（Browserslist、punycode 提示）当作错误记录抛出 `NativeCommandError`，让一次本来成功的构建中断。
 - 2026-11-25: [tooling] `scripts/check.ps1` 与 `check.sh` 支持 `PYTEST_BASETEMP` 直通 `--basetemp`，用于默认临时目录不可用的机器；不设置时保持 pytest 默认行为。
 - 2026-11-25: [KF-006] `POST /api/documents/upload` 与 `POST /api/documents/{id}/reindex` 改为返回 **202**：请求内只做校验、落盘、入队，解析与 embedding 在 `IndexQueue` 执行；`UploadResponse` 新增 `status` 字段。
@@ -243,6 +247,8 @@
 - 2026-11-25: 后端门禁：`ruff` 通过、`mypy` 34 个 source files 无错、`pytest` 154 passed、覆盖率 89.30%（阈值 85%）。
 - 2026-11-25: 前端门禁：`eslint` 0 告警、`jest` 11 suites / 75 tests passed、生产构建成功（`main` 95.47 kB gzip，+212 B）。
 - 2026-11-25: 浏览器冒烟：`npm run test:e2e` 5 passed（22.6s，msedge）。
+- 2026-11-25: [KF-015] 真实模型问答首次跑通（DeepSeek）：真实 uvicorn + 真实 PDF 上传 + 后台索引 + 批量问答 + SSE 流式 + 多轮历史，23 项断言全通过。批量 2.49s，返回 `4712 units shipped in Q3 [2]` 且 `[2]` 指向的 chunk 含该数字；流式首 token 0.47s、28 个 delta、事件序列 `start → sources → token… → close`，无 `error`。KF-015 由 Blocked 转 Resolved。
+- 2026-11-25: [LLM-001] 接入 DeepSeek 后的门禁：`pytest` 168 passed、覆盖率 89.98%（阈值 85%）；Ruff、mypy、ESLint、构建与 E2E 结果不变。
 - 2026-11-25: 分块回归实测：`chunk_size=1000` 下 3000 字符无标点文本由"1000 + 2000"改为 4 块且最长 1000；中文长页在 `。` 处断句，最长 987。
 - 2026-11-25: 文档一致性核对：逐条 grep 五处旧文案（"S4 尚未通过质量门禁""S4 不得标记为 Done""损坏文件 422（见 5.1）""ADR-005 … 待写""`b9aa0cb` 上的 S4 未提交工作区"），剩余命中只有本文件与 `docs/backlog.md` 里引述"已修"的对照记录。本轮只改文档，未改业务代码，因此未重跑门禁。
 

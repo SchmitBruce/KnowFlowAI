@@ -30,7 +30,7 @@ S1/S2/S3/S4/S5 全部完成；2026-11-24 完成 P2-04、P2-06、KF-002、KF-004 
 ## 当前阻塞（挂起，不阻塞主线）
 
 - [ ] 本机未安装 Docker：P0-06 的 `docker compose config`、`docker compose up --build` 与 P0-05 的 Nginx `/api` 反向代理无法验证。解除条件：安装 Docker Desktop 或在有 Docker 的环境执行后回填状态。
-- [ ] 缺少可用的 Gemini/OpenAI Key：P0-08 的“有 Key 问答”验收无法执行。解除条件：拿到 Key 后补做正常引用、无效 Key、模型超时三类路径。
+- [x] 缺可用 Key 导致 P0-08“有 Key 问答”无法验收 —— 2026-11-25 用 DeepSeek 解除：真实 uvicorn + 真实上传 + 批量/流式问答 + 多轮，23 项断言全通过。剩 Gemini/OpenAI 两分支未跑，以及无效 Key、模型超时两类异常路径仍未验证。
 - [ ] 仓库没有远端：改动只在本地 `codex/p0-verification` 分支，`.github/workflows/ci.yml` 尚未真实执行。解除条件：创建远端并推送，确认三个 job 全绿后回填证据。
 
 ## P0 收尾
@@ -50,7 +50,7 @@ S1/S2/S3/S4/S5 全部完成；2026-11-24 完成 P2-04、P2-06、KF-002、KF-004 
 - [ ] `GET /api/chat/conversation/{id}` 已标记 deprecated，需在兼容期结束后删除并确认前端与文档不再引用。
 - [ ] `services/document_processor.py` 与 `services/rag_service.py` 职责过重，按 `ARCHITECTURE.md` 3.2 的模块边界拆分。
 - [ ] 流式端点没有心跳帧，长静默回答依赖 Nginx `proxy_read_timeout`；需要时再补 keepalive。
-- [ ] Playwright 用例打桩 `/api/**`，还没有对真实 uvicorn + Chroma 的全栈 E2E；等 KF-015 的 Key 问题解除后补一条（KF-021）。
+- [ ] Playwright 用例打桩 `/api/**`，还没有对真实 uvicorn + Chroma 的全栈 E2E。Key 问题已由 DeepSeek 解除，真实链路已固化为 `scripts/smoke_deepseek.py`，但它需要密钥，未接入 CI（KF-021）。
 - [x] KF-018：会话写入 URL（`/chat/{id}?doc=`），刷新/深链/前进后退可用，侧栏文档与会话都支持「加载更多」。
 - [ ] 索引任务没有取消、优先级与断点续跑；进程重启会丢任务（ADR-005 §5 复审条件）。
 

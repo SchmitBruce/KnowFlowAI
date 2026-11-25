@@ -1,7 +1,7 @@
 # KnowFlow AI 当前架构
 
 > 快照: 2026-11-25（Asia/Shanghai）
-> 代码基线: S1–S5 与 ADR-005 均已提交并通过门禁（154 backend passed / 覆盖率 89.30% / 11 suites 75 tests / 5 E2E）
+> 代码基线: S1–S5、ADR-005 与 DeepSeek provider 均已提交并通过门禁（168 backend passed / 覆盖率 89.98% / 11 suites 75 tests / 5 E2E）
 > 本文描述实际实现；规划能力单独标注，不能作为已完成能力引用
 
 ## 1. 状态标记
@@ -48,7 +48,7 @@ flowchart LR
     DP --> V[(ChromaDB)]
     RAG --> DP
     RAG --> V
-    RAG --> LLM[Gemini / OpenAI / Offline]
+    RAG --> LLM[DeepSeek / Gemini / OpenAI / Offline]
     A --> CFG[pydantic-settings]
 ```
 
@@ -68,7 +68,7 @@ flowchart LR
       |
       v
 存储与外部服务
-  SQLite, 本地文件, ChromaDB, Gemini/OpenAI
+  SQLite, 本地文件, ChromaDB, DeepSeek/Gemini/OpenAI
 ```
 
 当前主要信任缺口：
@@ -122,7 +122,7 @@ flowchart LR
 | `IndexQueue` | 进程内线程池：按 `document_id` 去重、独立 session、启动回收残留任务 | 进程重启丢任务，多 worker 无全局上限（ADR-005） |
 | `DocumentProcessor` | 解析、分块、embedding、Chroma 写入/查询/删除 | 直接依赖 ChromaDB，尚未抽 `VectorStore` 协议 |
 | `ConversationService` | 会话创建、历史读取、消息原子写入 | 按 `owner_id` 查询 |
-| `RAGService` | 查询改写、检索、上下文编号拼装、模型回退、结构化引用、流式 token | 批量与流式共用 `retrieve` / `_build_prompt`；返回 `SourceChunk`，`[n]` 与数组下标同源生成 |
+| `RAGService` | 查询改写、检索、上下文编号拼装、模型回退、结构化引用、流式 token | 批量与流式共用 `retrieve` / `_build_prompt`；返回 `SourceChunk`，`[n]` 与数组下标同源生成。provider 顺序由 `LLM_PROVIDER_ORDER` 决定（默认 `deepseek,gemini,openai`），DeepSeek 走 OpenAI 协议但独立建客户端——它没有 embedding 端点 |
 
 ### 3.4 领域与解析层
 
@@ -350,8 +350,8 @@ query
   -> 距离阈值过滤
   -> 无结果时读取前 10 个 chunk 作为 fallback（同样带 owner_id）
   -> prompt 拼装（摘录标记为不可信数据，并以 [End of Document Content] 收尾）
-  -> Gemini
-  -> OpenAI
+  -> 按 LLM_PROVIDER_ORDER 依次尝试（默认 DeepSeek → Gemini → OpenAI）
+     DeepSeek 与 OpenAI 共用 openai SDK，只是 base_url 不同
   -> Offline Mode
 ```
 
@@ -399,7 +399,8 @@ SQLite 必须启用外键才可依赖级联，当前 engine 已监听连接执�
 - `POST /api/chat/stream` 的检索、token 迭代与持久化都在线程池执行；每个活跃流占用一个 worker 线程与一个短生命周期数据库会话。
 - `POST /api/documents/upload` 只做校验、落盘与入队，响应时间与文件大小线性相关，与索引时长无关。
 - 索引在 `IndexQueue` 的 `INDEX_WORKERS` 个线程里跑（默认 2），同一文档不会重复入队；文档被删除后排队任务自动跳过。
-- Sentence Transformer 首次加载、OpenAI/Gemini 调用、Chroma 写入仍然是同步调用，只是不再占用请求线程与事件循环。
+- Sentence Transformer 首次加载、DeepSeek/OpenAI/Gemini 调用、Chroma 写入仍然是同步调用，只是不再占用请求线程与事件循环。
+- 模型调用没有设置超时或重试策略，沿用 openai SDK 默认值（600s 超时、2 次重试）；provider 长时间挂起会把整条 SSE 请求一起拖住。
 - 单 worker 下可通过；多 worker 时每个进程各有一个索引池，没有全局并发上限。
 - 限流器是进程内 `dict + deque + Lock`，不适用于多实例。
 - 有排队与状态查询，但没有取消、优先级或断点续跑（ADR-005 §5）。

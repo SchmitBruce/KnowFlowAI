@@ -2,7 +2,7 @@
 
 本文件定义本仓库中所有 AI 编码代理和人类协作者需要遵守的工程规范。它同时是项目约定、质量门禁和文档维护规则的入口。
 
-> 当前交接快照: 2026-11-25（Asia/Shanghai）。新 Agent 先读 `CODEBUDDY.md`、`docs/project_overview.md`、`docs/architecture.md`、`docs/current_progress.md`、`docs/known_issues.md` 和 `docs/important_decisions.md`，再读源码。工作区已无未提交改动；S1–S5 全部入库并通过门禁（154 backend passed / 覆盖率 89.30% / 11 suites 75 tests / 5 E2E）。待完善能力、优先级与判断依据见 `docs/backlog.md`。
+> 当前交接快照: 2026-11-25（Asia/Shanghai）。新 Agent 先读 `CODEBUDDY.md`、`docs/project_overview.md`、`docs/architecture.md`、`docs/current_progress.md`、`docs/known_issues.md` 和 `docs/important_decisions.md`，再读源码。工作区已无未提交改动；S1–S5 全部入库并通过门禁（168 backend passed / 覆盖率 89.98% / 11 suites 75 tests / 5 E2E）。待完善能力、优先级与判断依据见 `docs/backlog.md`。
 > 事实状态必须明确区分：`已提交`、`当前工作区`、`计划中`、`未验证`。文档存在不等于代码已提交，代码存在不等于行为已验收。
 
 ## 1. 沟通与语言

@@ -35,6 +35,7 @@
 | JOB-001 | 索引在进程内线程池执行，`documents` 行即任务记录 | Accepted（2026-11-25，ADR-005） | [ADR-005](adr/ADR-005-background-indexing.md)、`app/services/index_queue.py` | 上传/重建返回 202，失败落到文档状态；进程重启会丢任务，启动时回收为 failed；多 worker 需重评 |
 | ROUTE-001 | 当前会话由 URL 承载：`/chat/{id}?doc={document_id}` | Accepted（2026-11-25） | `frontend/src/routing.js`、`App.js` | 刷新、深链、前进后退都依赖它；托管必须把未知路径回退到 `index.html` |
 | CI-001 | CI 与本地门禁执行同一组命令，后端覆盖率下限 85% | Accepted（2026-11-25） | `.github/workflows/ci.yml`、`scripts/check.ps1`、`scripts/check.sh` | 3.11/3.13 双版本；E2E 在 CI 用 `E2E_CHANNEL=bundled` |
+| LLM-001 | 生成优先用 DeepSeek（OpenAI 兼容协议），provider 顺序由 `LLM_PROVIDER_ORDER` 决定 | Accepted（2026-11-25） | `app/core/config.py`、`RAGService._batch_generators` / `_stream_providers` | 批量与流式共用同一顺序，未配置的 provider 自动跳过；DeepSeek 没有 embedding 端点，接入它不解开 KF-007、也不能替代 KF-021 |
 | VECTOR-001 | cosine、embedding model/dimension 必须显式治理 | Accepted（方向）+ 未实现 | ADR-001、`DEVELOPMENT_PLAN.md` P1-07 | 当前 Chroma 未显式配置 cosine，零向量兜底违反 ADR |
 | REF-001 | 来源最终升级为结构化引用，页码只能来自解析器 | Accepted（2026-11-24，P2-04） | `app/models/schemas.py` `SourceChunk` | DOCX 页码保持 `null`，历史字符串来源映射为 `document_name` |
 | STREAM-001 | 流式回答采用 Starlette 原生能力，事件语义为 `start/sources/token/error/close` | Accepted（2026-11-24，P2-06） | [ADR-003](adr/ADR-003-streaming-answer-protocol.md) | 不引入 sse-starlette；事件模型单测；断开时落库部分答案 |
@@ -214,8 +215,17 @@
 
 - 当前会话写在地址栏：`/chat/{conversation_id}?doc={document_id}`。打开会话与 New Chat 用 `pushState`，流式回答新建会话时用 `replaceState`，因此前进/后退可用且不堆历史。
 - 浏览器状态不再另存一份：URL 是唯一真源，服务端是会话内容的唯一真源。刷新即重新拉取，没有本地缓存漂移。
-- CI 的三个 job 与 `scripts/check.*` 执行同一组命令，后端覆盖率下限 85%（当前 89.3%），前端 ESLint 零告警、Jest、生产构建，E2E 用 Playwright 自带 Chromium。
+- CI 的三个 job 与 `scripts/check.*` 执行同一组命令，后端覆盖率下限 85%（当前 90.0%），前端 ESLint 零告警、Jest、生产构建，E2E 用 Playwright 自带 Chromium。
 
+
+### 4.9 生成用 DeepSeek（LLM-001）
+
+- DeepSeek 的 chat 接口是 OpenAI 协议，因此直接用已装的 `openai` SDK，只换 `base_url`。不新增依赖，也不引入第二个 SDK 的错误模型。
+- 客户端**不放进** `DocumentProcessor.openai_client`：那个客户端还负责 embedding，而 DeepSeek 没有 embedding 端点，混用会让 embedding 调用打到 DeepSeek 并失败。
+- provider 顺序从代码里拿出来变成 `LLM_PROVIDER_ORDER`：三个 provider 各自「未配置就返回空」，调度层只负责按序尝试。这样换主供应商是改配置，不是改代码路径。
+- 拼错的 provider 名在启动时直接报错。默认值里的未配置 provider 是正常的（返回空后继续），但写错的类型永远是配置事故，静默降级会让"AI 不回答"变成难查的问题。
+- `deepseek-reasoner` 的 `reasoning_content` 不进入回答流：思维链混进带 `[n]` 引用的正文会破坏引用编号，也会把内部推理暴露给终端用户。
+- 代价：仍然只有一条生成路径的实测，Gemini/OpenAI 分支没有 Key，等于「代码有测试、行为未验证」。模型调用没有超时设置，长挂起会拖住 SSE，见 `docs/architecture.md` 6。
 
 ## 5. 尚未决的关键取舍
 

@@ -1,6 +1,6 @@
 # KnowFlow AI
 
-KnowFlow AI is a full-stack document question-answering application built with FastAPI, React, ChromaDB, and Google Gemini. It is based on an open-source RAG MVP and is being evolved into a tested, operable, and security-conscious portfolio project.
+KnowFlow AI is a full-stack document question-answering application built with FastAPI, React, ChromaDB, and DeepSeek/Gemini/OpenAI. It is based on an open-source RAG MVP and is being evolved into a tested, operable, and security-conscious portfolio project.
 
 ## Current Status
 
@@ -31,10 +31,10 @@ flowchart LR
     P --> E[Embedding Provider]
     P --> V[(ChromaDB)]
     R --> V
-    R --> L[Gemini or OpenAI]
+    R --> L[DeepSeek / Gemini / OpenAI]
 ```
 
-S2 persists document metadata in SQLite, S3 persists conversations and messages, and the current working tree adds JWT and SQL ownership filters. The working tree is not yet accepted: Chroma retrieval is not user-scoped, the frontend does not send a token, indexing remains synchronous, and citations are still plain strings. Detailed current and target boundaries are documented in [ARCHITECTURE.md](ARCHITECTURE.md), [docs/architecture.md](docs/architecture.md), and [docs/important_decisions.md](docs/important_decisions.md).
+S1–S5 are committed: page-level parsing, the document registry, conversation persistence, JWT auth with SQL and vector ownership filters, and background indexing (ADR-005). The frontend drives the main flow from register to cited answer to refresh-restore. Remaining gaps are vector governance (S6), retrieval evaluation (S7), and deployment verification — tracked with priorities in [docs/backlog.md](docs/backlog.md). Detailed boundaries live in [ARCHITECTURE.md](ARCHITECTURE.md), [docs/architecture.md](docs/architecture.md), and [docs/important_decisions.md](docs/important_decisions.md).
 
 ## Repository Layout
 
@@ -73,7 +73,7 @@ python -m pip install -r backend\requirements-dev.txt
 Copy-Item backend\.env.example backend\.env
 ```
 
-Configure `GOOGLE_API_KEY` in `backend/.env` for generated answers. OpenAI is optional and is used for embeddings and as a chat fallback. Without provider keys, the application can still start and return offline retrieval results.
+Configure `DEEPSEEK_API_KEY` in `backend/.env` for generated answers. DeepSeek speaks the OpenAI protocol, so it reuses the `openai` SDK with `DEEPSEEK_BASE_URL`; Gemini and OpenAI remain available as fallbacks, in the order set by `LLM_PROVIDER_ORDER`. OpenAI is still the only source of real embeddings — DeepSeek has no embeddings endpoint, so with only that key retrieval runs on Sentence Transformers or the zero-vector fallback. Without any provider key, the application still starts and returns offline retrieval results.
 
 ```powershell
 cd backend
@@ -164,8 +164,12 @@ The backend uses `pydantic-settings`. Local development reads `backend/.env`; Do
 | `UVICORN_LOOP` | Dev-server event loop, see the Windows note below | `auto` |
 | `UVICORN_RELOAD` | Autoreload for the local dev server | `false` |
 | `CORS_ORIGINS` | Comma-separated allowed browser origins | localhost origins |
+| `DEEPSEEK_API_KEY` | DeepSeek API key (answer generation) | empty |
+| `DEEPSEEK_BASE_URL` | DeepSeek endpoint; no trailing `/v1` | `https://api.deepseek.com` |
+| `DEEPSEEK_CHAT_MODEL` | DeepSeek chat model | `deepseek-chat` |
+| `LLM_PROVIDER_ORDER` | Provider priority, comma-separated (`deepseek,gemini,openai`) | `deepseek,gemini,openai` |
 | `GOOGLE_API_KEY` | Gemini API key | empty |
-| `OPENAI_API_KEY` | OpenAI API key | empty |
+| `OPENAI_API_KEY` | OpenAI API key (chat fallback and embeddings) | empty |
 | `UPLOAD_DIR` | Uploaded file directory | `backend/uploads` |
 | `CHROMA_DIR` | Chroma persistence directory | `backend/chroma_db` |
 | `DATABASE_PATH` | SQLite registry file | `backend/data/knowflow.db` |
@@ -263,7 +267,7 @@ $env:PYTEST_BASETEMP = "E:/YourPath/.pytest_tmp/run-$(Get-Date -Format HHmmss)"
 
 Use forward slashes, and do not reuse one basetemp directory: pytest empties it at the start of every run, so a directory that cannot be deleted fails every run after the first. The gate leaves the location alone unless `PYTEST_BASETEMP` is set.
 
-Last recorded run (2026-11-25): Ruff clean, mypy 34 source files clean, pytest 154 passed with 89.3% coverage, ESLint 0 warnings, Jest 11 suites / 75 tests, production build compiled, Playwright 5 browser smoke tests passed (Microsoft Edge).
+Last recorded run (2026-11-25): Ruff clean, mypy 34 source files clean, pytest 168 passed with 90.0% coverage, ESLint 0 warnings, Jest 11 suites / 75 tests, production build compiled, Playwright 5 browser smoke tests passed (Microsoft Edge).
 
 Browser smoke test (optional, needs a browser):
 
@@ -275,6 +279,14 @@ npm run test:e2e          # no download: reuses Edge or Chrome if present
 `playwright.config.js` picks an already installed Microsoft Edge first, then Google Chrome, and only falls back to Playwright's bundled Chromium — which requires `npx playwright install chromium` (about 130 MB from a CDN that is blocked or very slow on some networks). Pin a browser with `E2E_CHANNEL=msedge|chrome`, or set `E2E_CHANNEL=bundled` to force the downloaded build, which is what a CI runner without a system browser will use.
 
 It drives the real bundle in a browser with `/api/**` stubbed by `page.route`, so it needs no backend or API key. Add `-RunE2E` to `scripts/check.ps1` to include it in the gate. See `frontend/tests/e2e/chat-pipeline.spec.js`.
+
+End-to-end answer smoke (optional, needs a provider key):
+
+```powershell
+.\.venv\Scripts\python.exe scripts\smoke_deepseek.py
+```
+
+Starts a real uvicorn in a throwaway workspace, uploads a two-page PDF, then checks indexing, a batch answer, the SSE stream, and a follow-up turn over real HTTP. It skips itself when no provider key is configured, and it redirects the registry, uploads and Chroma under `.pytest_tmp`, so the developer database is never touched.
 
 ## Sample Documents
 
@@ -296,10 +308,10 @@ curl.exe -X POST http://127.0.0.1:8000/api/documents/upload -F "file=@backend/sa
 - The rate limiter is in-process: multiple workers or a real reverse proxy make the counters per-worker and per-proxy-IP. See KF-010.
 - The vector-store distance metric and embedding model version are not yet governed (KF-007); chunks now carry `owner_id`, and every retrieval path filters by it.
 - Docker Compose and the Nginx `/api` proxy remain unverified because Docker is not installed in the current environment.
-- Without `sentence-transformers` installed, embeddings fall back to zero-filled vectors, so retrieval exercises the pipeline but returns chunks in insertion order rather than by semantic rank.
+- Without `sentence-transformers` installed, embeddings fall back to zero-filled vectors, so retrieval exercises the pipeline but returns chunks in insertion order rather than by semantic rank. This now matters in practice: DeepSeek provides answers but no embeddings, so a DeepSeek-only deployment still retrieves without semantic ranking.
 - `google.generativeai` is end-of-life and logs a FutureWarning at import; migrating to `google.genai` is tracked in `TODO.md`.
 - No Python dependency lock file yet; `requirements.txt` and `requirements-dev.txt` carry bounded version ranges only.
-- Playwright covers the UI against a stubbed API; the full click-through against a live backend and a real model is still unverified (KF-021/KF-015).
+- Playwright covers the UI against a stubbed API. The DeepSeek path is covered by a separate real-HTTP smoke run, not by CI (KF-021).
 - Prompt-injection resistance is a prompt-level mitigation plus sanitised rendering, not a hard boundary (KF-020).
 
 ## Documentation

@@ -39,7 +39,7 @@
 | KF-012 | Medium | Open | `google.generativeai` 已停止维护 |
 | KF-013 | Medium | Resolved | CI（后端零容错 + 覆盖率 85%、前端 lint/测试/构建、E2E）已建立；RAG 评估拆到 KF-021（2026-11-25） |
 | KF-014 | Medium | Blocked | Docker/Nginx 未运行验证 |
-| KF-015 | Medium | Blocked | 真实模型问答未验证 |
+| KF-015 | Medium | Resolved | 真实模型问答已用 DeepSeek 端到端验证（2026-11-25）；Gemini/OpenAI 分支仍未真实执行 |
 | KF-016 | Medium | Open | 原始 `docs/baseline/` 等历史资料仍可能过期 |
 | KF-017 | Low | Open | 没有 Python 依赖锁文件 |
 | KF-018 | Low | Resolved | 当前会话写入 URL，刷新与深链可恢复，侧栏支持分页（2026-11-25） |
@@ -446,7 +446,7 @@ TypeError: _document() missing 1 required positional argument: 'owner_id'
   - `frontend`：Node 18，`npm ci` + ESLint（`--max-warnings=0`）+ Jest + 生产构建。
   - `e2e`：`npx playwright install --with-deps chromium`，用 `E2E_CHANNEL=bundled` 跑 5 条浏览器冒烟；失败时上传 `playwright-report/` 与 `test-results/`。
 - `scripts/check.ps1` 与 `scripts/check.sh` 的 pytest 带同一套覆盖率参数，本地通过即意味着 CI 的 Python 命令通过。
-- 覆盖率基线 **89.3%**，阈值 **85%**：删掉一个测试文件会失败，正常重构仍有余量。
+- 覆盖率基线 **90.0%**，阈值 **85%**：删掉一个测试文件会失败，正常重构仍有余量。
 - 三种检查在 `pull_request`、`main`/`master`/`codex/**` 推送和手动触发时运行，同一分支的新推送会取消旧运行。
 
 仍未覆盖（见 KF-021）：
@@ -488,20 +488,35 @@ docker compose up --build
 ## KF-015 真实模型问答未验证
 
 **严重度:** Medium  
-**状态:** Blocked  
-**影响:** 只验证过离线链路，无法证明 Gemini/OpenAI 正常。
+**状态:** Resolved（2026-11-25，DeepSeek 路径）  
+**影响:** 此前只验证过离线链路，无法证明真实模型的调用、流式与引用正常。
 
-阻塞：
+**修复前事实：** 三个 provider 分支（Gemini/OpenAI/离线）中，前两个从未真实执行；`LLM_PROVIDER_ORDER` 也不存在，provider 顺序硬编码在 `generate_response` 与 `stream_answer` 里。
 
-- 没有可用 Key。
+**修复：**
 
-需覆盖：
+- 新增 DeepSeek provider：OpenAI 兼容协议，用 `openai` SDK + `DEEPSEEK_BASE_URL` 直连，不引入新依赖。
+- 新增 `LLM_PROVIDER_ORDER`（默认 `deepseek,gemini,openai`），批量与流式共用同一顺序；未配置的 provider 返回空值并自动跳到下一个。
+- DeepSeek 客户端独立于 `DocumentProcessor.openai_client`：后者还要服务 embedding，而 DeepSeek 没有 embedding 端点。
+- `deepseek-reasoner` 的 `reasoning_content` 被显式丢弃，思维链不会混进带引用编号的回答。
+- 配置校验拒绝拼错的 provider 名（否则会静默关闭生成能力）。
 
-- Gemini 正常。
-- Gemini 超时/失效后 OpenAI 回退。
-- OpenAI 失败后离线回退。
-- 不记录密钥和完整文档。
-- 结构化引用与提示注入测试。
+**验证（真实 Key + 真实 uvicorn，23 项断言全通过）：**
+
+- 批量：`4712 units shipped in Q3 [2]`，2.49s，`[2]` 指向的 chunk 确实是那一页。
+- 流式：首 token 0.47s，28 个 delta，事件序列 `start → sources → token… → close`，无 `error`。
+- 多轮：同一会话第二轮仍能引用上下文，历史 3 轮 user/assistant 交替正确。
+- 失败路径：单测覆盖 provider 抛错后回退、首个 token 之前失败可换源、中途失败抛给路由。
+
+**残留：**
+
+- Gemini 与 OpenAI 两个分支仍未被真实调用（无 Key），只能算"代码路径有测试覆盖"。
+- 没有测到超时与配额耗尽：OpenAI 兼容客户端的默认重试与超时未调优，长挂起会把 SSE 请求一起拖住。
+- 答案质量没有度量；引用是否真的支撑结论需要 KF-021 的 golden set。
+
+**以下旧清单保留供对账：** Gemini 正常、Gemini 超时/失效后 OpenAI 回退、OpenAI 失败后离线回退、不记录密钥和完整文档、结构化引用与提示注入测试。
+
+其中"回退"与"引用"两条已由单测与本轮冒烟覆盖；"不记录密钥"由 `SecretStr` 与日志脱敏保证，未单独抓日志断言。
 
 ## KF-016 文档漂移
 
@@ -640,7 +655,7 @@ docker compose up --build
 
 阻塞：
 
-- 需要真实 embedding（KF-015 的 Key 或本地模型）才能得到有意义的排序。
+- 需要真实 embedding 才能得到有意义的排序。DeepSeek 只提供生成、没有 embedding 端点，所以 2026-11-25 接入 DeepSeek 并没有解开这一条；仍需要 OpenAI Key 或本地 `sentence-transformers`。
 - 在此之前只能做"检索不出错"的测试，不能做"检索够好"的评估。
 
 相关：2026-11-25 修掉了分块不遵守 `chunk_size` 的缺陷（无标点长文与中文页会超出上限两倍），并补了全角句读边界。chunk 边界因此变化，golden set 一旦建立，基线必须在这次修复之后测，不能沿用修复前的数字。

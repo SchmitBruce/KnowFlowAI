@@ -31,7 +31,7 @@ KnowFlow AI 是一个面向个人和小团队的文档 RAG 问答应用。用户
 | 离线检索 | 可用但有质量限制 | 本地 embedding 模型未安装时使用零向量，结果近似入库顺序 |
 | 外部模型问答 | 未验证 | 当前环境没有可用 Gemini/OpenAI Key |
 | Docker Compose / Nginx | 未验证 | 配置存在，但本机未安装 Docker |
-| 自动化质量门禁 | 绿，且已接入 CI | Ruff、mypy 34 文件、pytest 154 passed（覆盖率 89.3%）、ESLint 0 告警、Jest 11 suites/75 tests、构建、Playwright 5 例；`.github/workflows/ci.yml` 未在 GitHub 上真实执行 |
+| 自动化质量门禁 | 绿，且已接入 CI | Ruff、mypy 34 文件、pytest 168 passed（覆盖率 90.0%）、ESLint 0 告警、Jest 11 suites/75 tests、构建、Playwright 5 例；`.github/workflows/ci.yml` 未在 GitHub 上真实执行 |
 
 重要结论：多用户隔离已可验收。chunk 写入 `owner_id`，所有检索路径（含有/无 `document_id` 与空召回后的 fallback）都强制过滤；旧库需要先跑 `scripts/migrate_s2_s3_database.py` 把 `owner_id` 回填成非空外键。仍未验证的是全栈 E2E（真实 uvicorn + Chroma + 真实模型）与检索质量指标，见 `docs/known_issues.md` 的 `KF-015`/`KF-021`。
 

@@ -8,7 +8,7 @@
 
 ## 1. 一句话交接
 
-项目已提交到 S5。2026-11-24 完成 P2-04 结构化引用、P2-06 SSE 流式回答、KF-002 前端认证与 P3-02..P3-06 前端切片；2026-11-25 完成 ADR-005 后台索引（KF-006）、会话 URL 路由与侧栏分页（KF-018）、GitHub Actions CI 与 85% 覆盖率门禁（KF-013）。当前基线 154 backend / 75 frontend / 5 E2E。下一项最高优先级是 S6（cosine 与 embedding 版本治理，KF-007），之后 S7 检索评估（KF-021）。
+项目已提交到 S5。2026-11-24 完成 P2-04 结构化引用、P2-06 SSE 流式回答、KF-002 前端认证与 P3-02..P3-06 前端切片；2026-11-25 完成 ADR-005 后台索引（KF-006）、会话 URL 路由与侧栏分页（KF-018）、GitHub Actions CI 与 85% 覆盖率门禁（KF-013）。当前基线 168 backend / 75 frontend / 5 E2E。下一项最高优先级是 S6（cosine 与 embedding 版本治理，KF-007），之后 S7 检索评估（KF-021）。
 
 ## 2. 全局状态
 
@@ -77,7 +77,7 @@
 
 本轮不改业务代码，只做验证与盘点：
 
-- 全链路验收：`scripts/check.sh` 退出码 0（154 backend / 89.30% / 11 suites 75 tests / build / E2E 5 例）。
+- 全链路验收：`scripts/check.sh` 退出码 0（当时 154 backend / 89.30% / 11 suites 75 tests / build / E2E 5 例）。
 - 真实链路冒烟（此前从未跑过）：真实 uvicorn + 真实 PDF 上传 + 后台索引轮询 + SSE 流 + 跨用户隔离 + 重启回收，36 项断言全通过。脚本为一次性工具，**未入库**。
 - 新增 `docs/backlog.md`：8 个模块 32 项能力的完成度、优先级与判断依据，并单列"无法确认的部分"。
 - 记录但**未修复**的 4 项发现：前端无覆盖率门禁（实测 71.09%，`AuthPanel.js` 25.58%）、`axios@1.13.2` 命中 3 条 advisory（聚合为 high）、`DEVELOPMENT_PLAN.md` P1-01 的"损坏文件 422"已过期、`CODEBUDDY.md` §9 启动说明缺 `UVICORN_LOOP`（本机照做会 `WinError 10014`）。后两项已在 3.7 修复。
@@ -92,6 +92,18 @@
 - `ARCHITECTURE.md`：头部状态改为 S1–S5 已入库；拓扑图与 2.1 补 `Index Queue`；2.2 已解决项打删除线并归入 S4/S5；2.5 的 P1-02 限制标注已修；2.6 补"2026-11-25 起 422 → 202 + failed"；2.9 由"未验收"改为"2026-11-24 已验收"并补后台索引行；5.1 数据流删除 `jobs` 表与 `pending`；§6 注明上传实际路径与不引入 `/api/jobs/{id}`；§9 的 ADR-005 由"待写"改为 Accepted 链接。
 - `docs/architecture.md` 头部：快照由 2026-11-23 / `b9aa0cb` 未提交工作区改为 2026-11-25 / S1–S5 已提交并通过门禁，状态标记表去掉对具体提交号的依赖。
 
+### 3.8 接入 DeepSeek（2026-11-25）
+
+真实模型问答首次跑通，KF-015 由 Blocked 转 Resolved（DeepSeek 路径）。
+
+- 配置：新增 `DEEPSEEK_API_KEY`、`DEEPSEEK_BASE_URL`、`DEEPSEEK_CHAT_MODEL`；新增 `LLM_PROVIDER_ORDER`（默认 `deepseek,gemini,openai`），拼错 provider 名在启动时直接报错。
+- 实现：DeepSeek 复用 `openai` SDK 只换 `base_url`，客户端独立于 `DocumentProcessor.openai_client`（后者还要服务 embedding，DeepSeek 没有 embedding 端点）；`stream_answer` 与 `generate_response` 共用同一 provider 顺序；`reasoning_content` 被丢弃，不污染带引用的回答。
+- 密钥只写进 `backend/.env`（gitignore），`.env.example` 只留空键名。
+- 验证：单测 14 例（配置 6 + provider 8），全量 168 passed、覆盖率 89.98%；真实 HTTP 冒烟 23 项（批量 2.49s，流式首 token 0.47s，28 个 delta，事件序列 `start→sources→token→close`，多轮历史正确）。
+- 脚本：真实链路冒烟固化为 `scripts/smoke_deepseek.py`，无 Key 自动跳过，数据落在 `.pytest_tmp`；需要密钥，因此不进 CI。
+- 未解开的部分：embedding 仍是零向量（DeepSeek 无 embedding 端点），检索排序仍按插入序；模型调用无超时设置。KF-021 与 KF-007 不受本轮影响。
+
+
 
 ## 4. 当前质量基线
 
@@ -101,13 +113,13 @@
 |---|---|---|
 | `python -m ruff check backend` | Pass | `All checks passed!` |
 | `python -m mypy backend/app` | Pass | 34 个 source files 无问题 |
-| `python -m pytest` | Pass | 154 passed，覆盖率 89.3%（阈值 85%）；本机默认临时目录不可用时加 `PYTEST_BASETEMP`，见下方环境说明 |
+| `python -m pytest` | Pass | 168 passed，覆盖率 89.98%（阈值 85%）；本机默认临时目录不可用时加 `PYTEST_BASETEMP`，见下方环境说明 |
 | `npm run lint` | Pass | 0 warning（`--max-warnings=0`） |
 | `npm test -- --watchAll=false` | Pass | 11 suites，75 tests |
 | `npm run build` | Pass | React production build compiled successfully |
 | `npm run test:e2e` | Pass | 5 passed（自动用本机 Edge，打桩 `/api/**`）；默认门禁不包含，见 `-RunE2E` |
 | `scripts/check.ps1 -RunE2E` | Pass | 整条门禁退出码 0（ruff/mypy/pytest+cov/eslint/jest/build/E2E）；本机需设 `PYTEST_BASETEMP`，见下方环境说明 |
-| `python -m pytest --cov=app --cov-fail-under=85` | Pass | CI 使用的同一条命令，`Required test coverage of 85% reached. Total coverage: 89.30%` |
+| `python -m pytest --cov=app --cov-fail-under=85` | Pass | CI 使用的同一条命令，`Required test coverage of 85% reached. Total coverage: 89.98%` |
 | `docker compose config` | Not run | 本机无 Docker |
 | 真实 Gemini/OpenAI 问答 | Not run | 无可用 Key |
 

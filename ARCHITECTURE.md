@@ -35,7 +35,7 @@ flowchart LR
     P --> E[Embedding Provider]
     P --> V[(ChromaDB)]
     G --> V
-    G --> L[Gemini / OpenAI]
+    G --> L[DeepSeek / Gemini / OpenAI]
     P --> F[Local Uploads]
     A --> CFG[Pydantic Settings]
     A --> LOG[Request Context / Logs]
@@ -55,7 +55,7 @@ flowchart LR
 | Conversation Service | 会话标题、消息顺序、最近历史与事务提交 |
 | SQLite / PostgreSQL | 持久化文档元数据；开发期默认 `backend/data/knowflow.db` |
 | ChromaDB | 持久化文本块向量及文档元数据 |
-| Gemini/OpenAI | 回答生成；Sentence Transformers 提供本地 embedding 回退 |
+| DeepSeek / Gemini / OpenAI | 回答生成，按 `LLM_PROVIDER_ORDER` 依次尝试；DeepSeek 走 OpenAI 协议、无 embedding 端点；Sentence Transformers 提供本地 embedding 回退 |
 | Pydantic Settings | 统一主机、端口、CORS、模型、存储、分块和检索参数 |
 | Request Context | 生成或透传 `X-Request-ID`，记录请求耗时和异常 |
 
@@ -176,7 +176,7 @@ uvicorn 在 Windows 上默认使用 `ProactorEventLoop`。部分 Windows 主机�
 | 向量所有权 | Chroma chunk 写入 `owner_id`，读取统一经 `chunk_scope` | 通过（KF-001 Resolved） |
 | 后台索引 | 校验并落盘后入队，立即返回 202；解析失败落到文档 `failed` | 通过（ADR-005，重启残留由 lifespan 回收） |
 
-2026-11-23 的当时记录：Ruff 2 个导入顺序错误，pytest 72 passed / 2 failed，mypy 通过，因此当日未标记 Done。该问题已随 S4 收口修复，当前门禁 154 backend passed、覆盖率 89.30%。详细实测见 `docs/current_progress.md`。
+2026-11-23 的当时记录：Ruff 2 个导入顺序错误，pytest 72 passed / 2 failed，mypy 通过，因此当日未标记 Done。该问题已随 S4 收口修复，当前门禁 168 backend passed、覆盖率 89.98%。详细实测见 `docs/current_progress.md`。
 
 ## 3. 目标架构
 
@@ -212,7 +212,7 @@ flowchart TB
 | 领域层 | 分块、检索、重排、引用、评估 | 独立接口与可替换实现 |
 | 任务层 | 解析、向量化、重建索引 | BackgroundTasks，后续 ARQ/Celery |
 | 存储层 | 关系数据、向量数据、对象数据 | SQLite/Postgres、Chroma/Qdrant、本地/S3 |
-| 外部服务 | 模型推理与 embedding | Gemini、OpenAI、本地模型 |
+| 外部服务 | 模型推理与 embedding | DeepSeek、Gemini、OpenAI、本地模型 |
 | 可观测层 | 日志、指标、追踪 | structlog、Prometheus、OpenTelemetry |
 
 ### 3.2 双模板融合方案（2026-11-21）

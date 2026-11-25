@@ -35,8 +35,9 @@ KnowFlow AI 是一个基于 FastAPI、React、SQLite、ChromaDB 的 PDF/DOCX 文
 - “生产级多用户安全使用”：有 `owner_id` 隔离与限流，但没有 RBAC，限流是进程内计数，令牌不能服务端吊销。
 - “浏览器主流程已端到端验收”：Playwright 用例打桩 `/api/**`，真实后端 + 真实模型的点击链路仍未跑。
 - “Docker 可部署”：本机没有 Docker，Compose 与 Nginx 代理未运行验证。
-- “真实模型问答已验证”：当前没有可用 Gemini/OpenAI Key。
-- “零向量检索有语义排序”：当前 `.venv` 未安装 Sentence Transformers/torch，零向量回退只是一条可运行的链路。
+- “Gemini 与 OpenAI 两条 provider 已验证”：只有 DeepSeek 真实跑过（2026-11-25，23 项真实 HTTP 冒烟），Gemini/OpenAI 仍无 Key，只能算有单测覆盖。
+- “零向量检索有语义排序”：当前 `.venv` 未安装 Sentence Transformers/torch，零向量回退只是一条可运行的链路。**接入 DeepSeek 不改变这一点**：DeepSeek 只提供生成，没有 embedding 端点。
+- “模型调用有超时保护”：没有设置超时或重试，沿用 openai SDK 默认值（600s/2 次重试），provider 挂起会拖住整条 SSE。
 - “提示注入已彻底防住”：当前是 prompt 层声明 + 渲染净化，没有对抗样本评测集。
 - “后台任务可靠”：进程重启会丢索引任务，靠启动回收 + 手动 Reindex 兜底，没有重试或取消（ADR-005 §5）。
 - “CI 已跑通”：工作流已写好并在本地逐条验证命令，但仓库无远端，尚未在 GitHub 上执行。
@@ -102,7 +103,7 @@ git log -5 --oneline
 | `backend/app/services/index_queue.py` | 进程内索引线程池、去重、启动回收 | 进程重启丢任务；改并发前先看 ADR-005 §5 |
 | `backend/app/routers/chat.py` | 问答、流式回答与会话 CRUD | 检索走 `run_in_threadpool`，别退回同步调用 |
 | `backend/app/services/document_processor.py` | 解析、分块、embedding、Chroma 写入/查询 | chunk 带 `owner_id`；读取必须经 `chunk_scope` |
-| `backend/app/services/rag_service.py` | 检索、上下文、Gemini/OpenAI/离线回退 | `_build_prompt` 内含提示注入约束，改动需同步测试 |
+| `backend/app/services/rag_service.py` | 检索、上下文、按 `LLM_PROVIDER_ORDER` 的 DeepSeek/Gemini/OpenAI/离线回退 | `_build_prompt` 内含提示注入约束，改动需同步测试；DeepSeek 用独立客户端，别并进 `DocumentProcessor.openai_client`（那里还要服务 embedding） |
 | `backend/app/services/document_service.py` | 文档状态、所有权、删除/reindex 编排 | 外部存储无法参与数据库事务 |
 | `backend/app/services/conversation_service.py` | 会话与消息持久化、列表/重命名/删除 | 按 owner 查询；切换文档返回 409 |
 | `frontend/src/App.js` | 编排层：会话/文档/流式状态、URL 同步、索引轮询 | 只做编排，渲染细节在各组件 |

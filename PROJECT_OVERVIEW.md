@@ -7,7 +7,7 @@
 - 原始开源项目已经迁入 `backend/`、`frontend/`、`docs/` 和根目录部署文件。
 - S1 页级解析、S2 文档注册表、S3 会话持久化、S4 认证与上传安全均已提交；P2-04/P2-06 在 `2e279b2`/`fd67409`。
 - S5 已完成：ADR-005 后台索引，上传/重建返回 202，`IndexQueue` 在进程内线程池执行，启动时回收中断任务。
-- 2026-11-25 实测：Ruff 干净、mypy 34 个文件无问题、pytest 154 passed（覆盖率 89.3%）、ESLint 0 告警、Jest 11 suites / 75 tests、生产构建通过、Playwright 5 例通过。
+- 2026-11-25 实测：Ruff 干净、mypy 34 个文件无问题、pytest 168 passed（覆盖率 90.0%）、ESLint 0 告警、Jest 11 suites / 75 tests、生产构建通过、Playwright 5 例通过。
 - `KF-001`（向量跨用户泄漏）已修复：chunk 写入 `owner_id`，所有检索路径强制过滤。
 - 前端主流程可用：注册 → 上传 → 后台索引 → 流式问答 → 结构化引用 → 会话 URL 恢复；Playwright 打桩后端，全栈 E2E 仍未跑。
 - CI 已接线（`.github/workflows/ci.yml`），但仓库无远端，尚未在 GitHub 上真实执行。

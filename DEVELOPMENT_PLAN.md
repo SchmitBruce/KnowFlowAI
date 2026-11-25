@@ -231,7 +231,7 @@ ADR 编号沿用 `ARCHITECTURE.md` 9 的预留顺序，新增决策往后追加�
 
 - 协议：[ADR-003](docs/adr/ADR-003-streaming-answer-protocol.md)；端点 `POST /api/chat/stream`，请求体与 `POST /api/chat/` 一致。
 - 事件模型：`app/models/events.py` 五个 Pydantic 模型，`to_sse()` 负责帧序列化，测试断言字节帧。
-- 生成：`RAGService.stream_answer()` 按 Gemini → OpenAI → 离线顺序；只有“尚未产出 token”才允许换 provider，中途失败抛给路由发 `error`。
+- 生成：`RAGService.stream_answer()` 按 `LLM_PROVIDER_ORDER` 依次尝试（2026-11-25 起默认 DeepSeek → Gemini → OpenAI → 离线）；只有“尚未产出 token”才允许换 provider，中途失败抛给路由发 `error`。
 - 并发：检索与 token 迭代都走 `run_in_threadpool` / `iterate_in_threadpool`；持久化使用独立会话（FastAPI 0.106 起 `yield` 依赖在响应体发送前清理）。
 - 断开：客户端断开时落库已产出的部分答案；零产出则删除本次新建的空会话。两条分支已用真实 uvicorn + 中途断开验证。
 - 部署：Nginx 为 `/api/chat/stream` 单独关闭 `proxy_buffering` 并放宽读超时。
@@ -431,7 +431,7 @@ ok 3 [msedge] an expired token during streaming returns the user to the sign-in 
 | 风险 | 触发条件 | 应对 |
 |---|---|---|
 | 范围失控 | W2 结束仍无可演示闭环 | 暂停 P3/P5，优先完成 P0/P1 主链路 |
-| 模型不可用 | Gemini 或 OpenAI 配额/网络不稳定 | 提供本地模型或离线检索回退，演示不依赖单一供应商 |
+| 模型不可用 | DeepSeek/Gemini/OpenAI 配额或网络不稳定 | 提供本地模型或离线检索回退，演示不依赖单一供应商；`LLM_PROVIDER_ORDER` 可切换顺序 |
 | 向量迁移返工 | 更换 embedding 模型 | 记录模型版本，提供全量重建索引脚本 |
 | 评估失真 | 指标很好但人工抽检差 | 保留 holdout 集，每周人工抽检 20 条回答 |
 | 求职包装滞后 | 功能完成但没有截图、数据和文档 | 每周五固定产出演示与指标，不把包装留到最后一周 |
