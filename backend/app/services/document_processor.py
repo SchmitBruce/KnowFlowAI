@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import logging
+import re
 import uuid
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -58,6 +59,50 @@ class RetrievedChunk:
     text: str
     metadata: dict[str, Any]
     distance: float | None = None
+
+
+_CJK_RUN_RE = re.compile(r"[\u4e00-\u9fff]{2,}")
+_ASCII_TERM_RE = re.compile(r"[a-z][a-z0-9_-]{1,}")
+_NUMBER_TERM_RE = re.compile(r"\d+(?:\.\d+)?")
+_CJK_BIGRAM_WEIGHT = 0.5
+
+
+def extract_query_terms(query: str) -> list[tuple[str, float]]:
+    """Split a query into weighted terms for the keyword fallback ranking.
+
+    When no embedding backend is configured every vector is zero, so vector
+    ranking is meaningless and the retrieval falls back to term overlap
+    (KF-007). CJK runs of three or more characters also contribute character
+    bigrams: users search with phrases and documents rarely repeat the exact
+    phrase, but almost always contain its two-character pieces.
+    """
+    terms: list[tuple[str, float]] = []
+    seen: set[str] = set()
+
+    def add(term: str, weight: float) -> None:
+        if term and term not in seen:
+            seen.add(term)
+            terms.append((term, weight))
+
+    lowered = query.lower()
+    for term in _ASCII_TERM_RE.findall(lowered):
+        add(term, 1.0)
+    for number in _NUMBER_TERM_RE.findall(query):
+        add(number, 1.0)
+    for run in _CJK_RUN_RE.findall(query):
+        add(run, 1.0)
+        if len(run) >= 3:
+            for index in range(len(run) - 1):
+                add(run[index : index + 2], _CJK_BIGRAM_WEIGHT)
+    return terms
+
+
+def keyword_score(text: str, terms: list[tuple[str, float]]) -> float:
+    """Total weighted occurrence count of ``terms`` inside ``text``."""
+    if not terms:
+        return 0.0
+    lowered = text.lower()
+    return sum(weight * lowered.count(term) for term, weight in terms)
 
 
 class DocumentProcessor:
@@ -290,10 +335,22 @@ class DocumentProcessor:
             return []
 
         requested = n_results or self.settings.default_search_results
+        scope = chunk_scope(owner_id, document_id)
+        query_embedding = self.get_embedding(query)
+        if not any(query_embedding) or self._stored_embeddings_are_zero(scope):
+            # No embedding backend configured (or the provider returned an
+            # all-zero vector), or the stored chunks predate one and are all
+            # zero-filled. Either way every stored distance is an exact 0 tie,
+            # and Chroma returns ties in reverse insertion order — so a
+            # 28-slide deck would only ever surface its last chunks (KF-007).
+            # Rank by keyword overlap instead; ties keep document order so the
+            # opening pages stay reachable.
+            return self._keyword_search(query, scope, requested)
+
         query_params: dict[str, Any] = {
-            "query_embeddings": [self.get_embedding(query)],
+            "query_embeddings": [query_embedding],
             "n_results": min(requested, available),
-            "where": chunk_scope(owner_id, document_id),
+            "where": scope,
             "include": ["documents", "metadatas", "distances"],
         }
 
@@ -321,6 +378,59 @@ class DocumentProcessor:
                 )
             )
         return hits
+
+    def _stored_embeddings_are_zero(self, scope: dict[str, Any]) -> bool:
+        """Check whether the scoped chunks carry only zero-filled vectors.
+
+        One sampled chunk is enough: the indexer wrote every chunk with the
+        same backend, so a zero sample means the whole scope is unsearchable
+        by vectors (KF-007). Unknown shapes (no embedding data) count as
+        "usable" so callers keep the vector path.
+        """
+        sample = self.collection.get(where=scope, limit=1, include=["embeddings"])
+        # ``sample or {}`` would raise on Chroma's numpy-backed results: the
+        # truth value of the array is ambiguous, so test keys explicitly.
+        embeddings = sample.get("embeddings") if isinstance(sample, dict) else None
+        if embeddings is None or len(embeddings) == 0:
+            return False
+        try:
+            return not any(embeddings[0])
+        except (TypeError, ValueError):
+            return False
+
+    def _keyword_search(
+        self,
+        query: str,
+        scope: dict[str, Any],
+        limit: int,
+    ) -> list[RetrievedChunk]:
+        """Rank the scoped chunks by query-term overlap.
+
+        ``distance`` stays ``None`` so the caller's distance threshold treats
+        the whole ranked set as recall: relevance here is the ordering, not the
+        absolute score.
+        """
+        results = self.collection.get(where=scope, include=["documents", "metadatas"])
+        documents = results.get("documents") or []
+        metadatas = results.get("metadatas") or []
+        terms = extract_query_terms(query)
+
+        scored: list[tuple[float, tuple[str, int], RetrievedChunk]] = []
+        for text, metadata in zip(documents, metadatas, strict=False):
+            if not text:
+                continue
+            metadata = dict(metadata or {})
+            score = keyword_score(text, terms)
+            tie_break = (
+                str(metadata.get("document_id") or ""),
+                int(metadata.get("chunk_index") or 0),
+            )
+            scored.append(
+                (-score, tie_break, RetrievedChunk(text=text, metadata=metadata))
+            )
+
+        scored.sort(key=lambda item: (item[0], item[1]))
+        return [item[2] for item in scored[: max(limit, 0)]]
 
 
 @lru_cache
