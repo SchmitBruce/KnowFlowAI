@@ -78,6 +78,9 @@
 - 2026-11-25: [LLM-001] 新增 `scripts/smoke_deepseek.py`：真实 uvicorn + 真实上传 + 批量/流式问答 + 多轮历史的端到端冒烟（23 项断言）。无 provider Key 时自动跳过，数据全部落在 `.pytest_tmp`，不碰开发库。
 - 2026-11-25: [LLM-001] 新增 14 例单测：`test_config.py`（6 例：默认顺序、归一化去重、拼错 provider 报错、空值即离线、SecretStr 掩码、默认端点）与 `test_rag_service.py`（8 例：provider 顺序、失败回退、无 Key 不建客户端、`reasoning_content` 丢弃、中途失败上抛）。
 - 2026-11-25: [docs] 新增 `docs/backlog.md`：按 8 个模块盘点 32 项能力的完成度（P0 6 / P1 13 / P2 6 / 已闭环 7），每条标注缺口、影响范围、优先级与判断依据（代码位置、测试结果、文档条目或实测命令），并列出无法确认的部分与建议执行顺序。
+- 2026-12-01: [tooling] 完成 `mattpocock/skills` 工程技能配置：在 `AGENTS.md` 新增 `## Agent skills` 索引，新增 `docs/agents/issue-tracker.md`、`docs/agents/triage-labels.md` 与 `docs/agents/domain.md`，并在 GitHub 远端仓库同步 5 个标准 Triage 标签。
+- 2026-12-01: [docs] 新增根目录领域词汇表 `GLOSSARY.md`：统一定义工作空间与知识管理、智能阅读/问答/总结、学习与自测三大板块的 12 个核心领域术语及禁用同义词。
+- 2026-12-01: [design] 新增 Hallmark 锁定设计系统规范 `design.md` 与根设计令牌真源 `tokens.css`：确立 Dose 明亮暖纸面 + 深松墨内嵌导航栏 + 双栏对照阅读器的工作台视觉体系与色彩/字体/间距令牌。
 
 ### Changed
 
