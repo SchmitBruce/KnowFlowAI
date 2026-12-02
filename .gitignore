@@ -68,3 +68,24 @@ test-results/
 # OS
 .DS_Store
 Thumbs.db
+
+# Local workflow notes and drafts (kept locally, excluded from public repo)
+/AGENTS.md
+/CODEBUDDY.md
+/REDEVELOPMENT_PLAN.md
+/PROJECT_OVERVIEW.md
+/DEVELOPMENT_PLAN.md
+/TODO.md
+/GLOSSARY.md
+/design.md
+/tokens.css
+/docs/agents/
+/docs/baseline/
+/docs/specs/
+/docs/architecture.md
+/docs/backlog.md
+/docs/current_progress.md
+/docs/development_log.md
+/docs/important_decisions.md
+/docs/known_issues.md
+/docs/project_overview.md

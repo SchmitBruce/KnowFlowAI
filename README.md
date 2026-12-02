@@ -1,6 +1,6 @@
 # KnowFlow AI
 
-KnowFlow AI 是一个基于 FastAPI、React、ChromaDB 以及 DeepSeek / Gemini / OpenAI 构建的全栈智能文档问答应用。项目起源于一个开源 RAG MVP，并持续演进为一个具备完善测试、可运维性与安全意识的工程化作品集项目。
+KnowFlow AI 是一个基于 FastAPI、React、ChromaDB 以及 DeepSeek / Gemini / OpenAI 构建的全栈智能文档问答与学习工作台，具备异步文档解析索引、页级溯源流式问答、知识库管理与智能测验等核心能力。
 
 ## 当前状态
 
@@ -9,7 +9,7 @@ KnowFlow AI 是一个基于 FastAPI、React、ChromaDB 以及 DeepSeek / Gemini 
 - 前端支持注册登录、文档与会话列表管理、经安全过滤的 Markdown 流式回答渲染，并将当前会话状态同步至 URL（`/chat/{id}?doc={document_id}`），支持页面刷新与深链恢复。
 - 质量门禁已在本地跑通并接入 GitHub Actions：包含 Ruff、mypy、85% 覆盖率下限的 pytest、ESLint、Jest、前端生产构建以及 5 例浏览器冒烟测试。
 - 由于缺少 Docker 环境与在线 API Key，Docker Compose、Nginx `/api` 反向代理与真实模型问答链路尚未完全验证。
-- 检索质量尚未建立量化评测（缺少黄金测试集 / recall@k）；详见 [docs/known_issues.md](docs/known_issues.md) 中的 `KF-021`。
+- 检索质量量化评测集（golden set / recall@k）仍在规划建设中。
 
 ## 系统架构
 
@@ -34,25 +34,19 @@ flowchart LR
     R --> L[DeepSeek / Gemini / OpenAI]
 ```
 
-S1–S5 阶段能力已提交：页级文档解析、文档注册表、会话持久化、基于 JWT 的认证与 SQL/向量双层归属权过滤，以及后台异步索引（ADR-005）。前端已打通从注册登录、带溯源引用的问答到刷新恢复的主流程。剩余待完善项包括向量库治理（S6）、检索效果评测（S7）以及容器部署验证，具体优先级见 [docs/backlog.md](docs/backlog.md)。详细的模块边界说明见 [ARCHITECTURE.md](ARCHITECTURE.md)、[docs/architecture.md](docs/architecture.md) 与 [docs/important_decisions.md](docs/important_decisions.md)。
+系统已完成页级文档解析、文档注册表、会话持久化、基于 JWT 的认证与 SQL/向量双层归属权过滤，以及后台异步索引（[ADR-005](docs/adr/ADR-005-background-indexing.md)）。前端已打通从注册登录、带溯源引用的问答到刷新恢复的完整主流程。详细的模块边界与架构演进见 [ARCHITECTURE.md](ARCHITECTURE.md)。
 
 ## 仓库目录结构
 
 ```text
 backend/             FastAPI 后端应用与 pytest 测试
 frontend/            React 前端应用与 Nginx 配置
-docs/                当前跨 Agent 知识库、ADR、历史基线评估与截图
+docs/                架构决策记录（ADR）与项目截图
 scripts/             本地质量门禁与辅助脚本
-PROJECT_OVERVIEW.md  产品范围与成功标准
-ARCHITECTURE.md      当前架构与目标架构
-DEVELOPMENT_PLAN.md  分阶段任务、验收标准与进度
-TODO.md              当前可执行待办事项
-CHANGELOG.md         基于事实的变更历史
-AGENTS.md            工程规范与 AI 代理协作约定
-CODEBUDDY.md         WorkBuddy 及跨 Agent 交接指南
+ARCHITECTURE.md      系统架构与模块边界说明
+CHANGELOG.md         版本变更历史
+docker-compose.yml   容器化一键编排配置
 ```
-
-`docs/` 目录同时包含当前的跨 Agent 知识库文档和早期的 `docs/baseline/` 基线材料。请以 `docs/project_overview.md`、`docs/architecture.md` 以及实际源码作为当前事实基线；`docs/baseline/` 仅作历史背景参考。
 
 ## 快速开始
 
@@ -229,7 +223,7 @@ S4 之前创建的数据库表不包含 `owner_id` 字段，由于当前所有�
 
 流式问答遵循 [ADR-003](docs/adr/ADR-003-streaming-answer-protocol.md) 定义的协议。由于浏览器原生 `EventSource` 无法发送 `Authorization` 请求头与 JSON 请求体，`frontend/src/chatStream.js` 改用 `fetch` 发起 POST 并从 `ReadableStream` 逐帧解析；前端在 token 到达时实时渲染，并支持随时中止生成。部署在 Nginx 之后时，`/api/chat/stream` 需要配置 `proxy_buffering off`（`frontend/nginx.conf` 中已配置）。
 
-React 前端通过两个 `/api/auth` 接口完成登录，将 Bearer Token 存入 `localStorage`（键名 `knowflow.access_token`），并通过 `frontend/src/auth.js` 自动附加到所有 API 请求中。若受保护请求返回 `401`，前端会自动清空会话并返回登录页。该存储方案的权衡与复审触发条件记录在 [docs/important_decisions.md](docs/important_decisions.md)（`AUTH-002`）。
+React 前端通过两个 `/api/auth` 接口完成登录，将 Bearer Token 存入 `localStorage`（键名 `knowflow.access_token`），并通过 `frontend/src/auth.js` 自动附加到所有 API 请求中。若受保护请求返回 `401`，前端会自动清空会话并返回登录页。
 
 助手回答在渲染到页面前先经 `marked` 解析并由 DOMPurify 进行安全净化（`frontend/src/Markdown.js`），避免文档内容中的恶意片段注入 DOM；远程图片、脚本、事件处理器与内联样式均会被移除。
 
@@ -316,21 +310,12 @@ curl.exe -X POST http://127.0.0.1:8000/api/documents/upload -F "file=@backend/sa
 
 ## 相关文档
 
-- [PROJECT_OVERVIEW.md](PROJECT_OVERVIEW.md)
 - [ARCHITECTURE.md](ARCHITECTURE.md)
-- [DEVELOPMENT_PLAN.md](DEVELOPMENT_PLAN.md)
-- [TODO.md](TODO.md)
 - [CHANGELOG.md](CHANGELOG.md)
-- [AGENTS.md](AGENTS.md)
-- [CODEBUDDY.md](CODEBUDDY.md)
-- [docs/project_overview.md](docs/project_overview.md)
-- [docs/architecture.md](docs/architecture.md)
-- [docs/development_log.md](docs/development_log.md)
-- [docs/current_progress.md](docs/current_progress.md)
-- [docs/known_issues.md](docs/known_issues.md)
-- [docs/backlog.md](docs/backlog.md)
-- [docs/important_decisions.md](docs/important_decisions.md)
-- [REDEVELOPMENT_PLAN.md](REDEVELOPMENT_PLAN.md)
+- [docs/adr/ADR-001-vector-store-and-retrieval-stack.md](docs/adr/ADR-001-vector-store-and-retrieval-stack.md)
+- [docs/adr/ADR-003-streaming-answer-protocol.md](docs/adr/ADR-003-streaming-answer-protocol.md)
+- [docs/adr/ADR-004-document-conversation-data-model.md](docs/adr/ADR-004-document-conversation-data-model.md)
+- [docs/adr/ADR-005-background-indexing.md](docs/adr/ADR-005-background-indexing.md)
 
 ## 开源协议
 
