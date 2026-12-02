@@ -37,11 +37,11 @@ _Avoid_: 服务器健康状态、模型在线率
 _Avoid_: 聊天室、讨论串、工单
 
 **Citation（引用）**:
-AI 回答或测验解析中指向原 **Document（文档）** 特定页码与原文片段的证据标记，支持联动 **Document Reader（文档阅读器）** 定位原文。
+**Conversation（对话）** 回答、**Key Insight（核心洞察）** 或测验解析中指向原 **Document（文档）** 特定页码与原文片段的证据标记，支持联动 **Document Reader（文档阅读器）** 定位原文。
 _Avoid_: 外部参考链接、普通脚注
 
 **Document Reader（文档阅读器）**:
-与问答或总结并排展示 **Document（文档）** 原版式或分页正文的对照阅读视图，支持翻页、缩放、**Citation（引用）** 跳页以及划词快捷提问。
+与 **Conversation（对话）**、**Document Summary（文档总结）** 或已交卷的 **Quiz Attempt（测验作答）** 解析并排展示 **Document（文档）** 原版式或分页正文的对照阅读视图，支持翻页、缩放、**Citation（引用）** 定位以及针对选中文本发起快捷提问或提炼 **Key Insight（核心洞察）**。
 _Avoid_: 纯文本抽屉弹窗、文件属性框
 
 **Document Summary（文档总结）**:
@@ -53,13 +53,13 @@ _Avoid_: 文件备注、文件简介
 _Avoid_: 章节目录
 
 **Key Insight（核心洞察）**:
-**Document Summary（文档总结）** 中从 **Document（文档）** 提炼出的关键结论、核心论据与重要概念要点。
+**Document Summary（文档总结）** 中从 **Document（文档）** 提炼出的结构化关键结论、核心论据与重要概念要点条目，每条可附带指向原文页码的 **Citation（引用）**。
 _Avoid_: 个人笔记、随手批注
 
 ### 学习与自测
 
 **Quiz（测验）**:
-基于已就绪 **Document（文档）**、新上传文档或自定义文本生成的一套自测题卷，包含题量、难度、题型（单选、多选、判断）及可选限时规则。
+基于整个 **Knowledge Base（知识库）**、单份 **Document（文档）** 或自定义文本生成的一套持久化自测题卷，包含题量、难度、题型（单选、多选、判断）及可选限时规则。
 _Avoid_: 调查问卷、审批表单
 
 **Quiz Attempt（测验作答）**:

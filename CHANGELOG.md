@@ -81,6 +81,7 @@
 - 2026-12-01: [tooling] 完成 `mattpocock/skills` 工程技能配置：在 `AGENTS.md` 新增 `## Agent skills` 索引，新增 `docs/agents/issue-tracker.md`、`docs/agents/triage-labels.md` 与 `docs/agents/domain.md`，并在 GitHub 远端仓库同步 5 个标准 Triage 标签。
 - 2026-12-01: [docs] 新增根目录领域词汇表 `GLOSSARY.md`：统一定义工作空间与知识管理、智能阅读/问答/总结、学习与自测三大板块的 12 个核心领域术语及禁用同义词。
 - 2026-12-01: [design] 新增 Hallmark 锁定设计系统规范 `design.md` 与根设计令牌真源 `tokens.css`：确立 Dose 明亮暖纸面 + 深松墨内嵌导航栏 + 双栏对照阅读器的工作台视觉体系与色彩/字体/间距令牌。
+- 2026-12-02: [docs] 在 `GLOSSARY.md` 收紧 `Citation（引用）`、`Key Insight（核心洞察）`、`Document Reader（文档阅读器）` 与 `Quiz（测验）` 的领域关系定义（明确核心洞察附带页码引用、文档阅读器支撑对话/总结及已交卷测验解析对照溯源，并明确测验题卷覆盖全知识库、单文档或自定义文本三类来源）。
 
 ### Changed
 
