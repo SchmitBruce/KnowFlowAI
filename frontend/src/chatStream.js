@@ -67,6 +67,7 @@ export async function streamAnswer({
   message,
   conversationId,
   documentId,
+  provider,
   signal,
   onEvent,
 }) {
@@ -74,14 +75,17 @@ export async function streamAnswer({
   const token = getAccessToken();
   if (token) headers.Authorization = `Bearer ${token}`;
 
+  const payload = {
+    message,
+    conversation_id: conversationId || null,
+    document_id: documentId || null,
+  };
+  if (provider) payload.provider = provider;
+
   const response = await fetch(apiUrl('/api/chat/stream'), {
     method: 'POST',
     headers,
-    body: JSON.stringify({
-      message,
-      conversation_id: conversationId || null,
-      document_id: documentId || null,
-    }),
+    body: JSON.stringify(payload),
     signal,
   });
 

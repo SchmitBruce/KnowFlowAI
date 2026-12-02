@@ -2,9 +2,37 @@ import React from 'react';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import App from './App';
 import { api } from './auth';
-import { getConversation, getDocumentStats, listConversations, listDocuments } from './data';
+import {
+  getChatModels,
+  getConversation,
+  getDocumentStats,
+  listConversations,
+  listDocuments,
+} from './data';
 
 jest.mock('./chatStream', () => ({ streamAnswer: jest.fn() }));
+// Keep react-pdf out of jsdom: the reader is exercised by DocumentReader.test.js.
+jest.mock('./components/DocumentReader', () => {
+  const React = require('react');
+  return {
+    __esModule: true,
+    default: ({ onClose }) =>
+      React.createElement(
+        'div',
+        { 'data-testid': 'mock-reader' },
+        onClose
+          ? React.createElement('button', { type: 'button', onClick: onClose }, '收起')
+          : null
+      ),
+  };
+});
+jest.mock('./components/PdfPageCanvas', () => {
+  const React = require('react');
+  return {
+    __esModule: true,
+    default: () => React.createElement('div', { 'data-testid': 'pdf-page-canvas' }),
+  };
+});
 jest.mock('./data', () => ({
   listDocuments: jest.fn(),
   listConversations: jest.fn(),
@@ -17,11 +45,13 @@ jest.mock('./data', () => ({
   getDocumentStats: jest.fn(),
   getDocumentPreview: jest.fn(),
   generateQuiz: jest.fn(),
+  getChatModels: jest.fn(),
 }));
 
 const DOCUMENT = {
   id: 'doc-1',
   filename: 'policy.pdf',
+  file_type: 'pdf',
   status: 'ready',
   file_size_bytes: 1024,
   page_count: 1,
@@ -58,15 +88,40 @@ async function renderApp() {
 
 beforeEach(() => {
   jest.clearAllMocks();
-  jest.spyOn(api, 'get').mockImplementation((url) =>
-    String(url).includes('/api/auth/me')
-      ? Promise.resolve({ data: SIGNED_IN_USER })
-      : Promise.reject(new Error(`Unexpected api.get: ${url}`))
-  );
+  jest.spyOn(api, 'get').mockImplementation((url) => {
+    const target = String(url);
+    if (target.includes('/api/auth/me')) return Promise.resolve({ data: SIGNED_IN_USER });
+    if (target.includes('/api/chat/models')) {
+      return Promise.resolve({
+        data: {
+          default_provider: 'deepseek',
+          offline_mode: false,
+          models: [
+            {
+              provider: 'deepseek',
+              model_name: 'deepseek-chat',
+              label: 'DeepSeek',
+              available: true,
+            },
+          ],
+        },
+      });
+    }
+    return Promise.reject(new Error(`Unexpected api.get: ${url}`));
+  });
   window.localStorage.clear();
   window.history.replaceState({}, '', '/chat');
   listDocuments.mockResolvedValue({ documents: [DOCUMENT], total: 1, page: 1, page_size: 20 });
   listConversations.mockResolvedValue({ conversations: [CONVERSATION], total: 1 });
+  getChatModels.mockResolvedValue({
+    default_provider: 'deepseek',
+    offline_mode: false,
+    models: [
+      { provider: 'deepseek', model_name: 'deepseek-chat', label: 'DeepSeek', available: true },
+      { provider: 'gemini', model_name: 'gemini-1.5-pro', label: 'Gemini', available: false },
+      { provider: 'openai', model_name: 'gpt-4o-mini', label: 'OpenAI', available: false },
+    ],
+  });
   getDocumentStats.mockResolvedValue({
     total: 1,
     ready: 1,
@@ -101,6 +156,11 @@ describe('App URL routing', () => {
 
     expect(await screen.findByText('Seven years.')).toBeInTheDocument();
     expect(getConversation).toHaveBeenCalledWith('conv-1');
+
+    // A stored conversation opens the 55:45 reader by default, so the
+    // conversation list lives behind the 历史对话 drawer.
+    fireEvent.click(screen.getByRole('button', { name: '历史对话' }));
+    expect(screen.getByRole('dialog', { name: '历史对话' })).toBeInTheDocument();
     expect(screen.getByText('Retention').closest('button')).toHaveAttribute(
       'aria-current',
       'true'
@@ -215,6 +275,46 @@ describe('App URL routing', () => {
 
     expect(await screen.findByText('未找到对应页面，已返回工作空间首页')).toBeInTheDocument();
     await waitFor(() => expect(window.location.pathname).toBe('/'));
+  });
+
+  it('reopens the reader from a citation without changing the thread document', async () => {
+    signIn();
+    useUrl('/chat/conv-1?doc=doc-1');
+    getConversation.mockResolvedValue({
+      ...CONVERSATION,
+      messages: [
+        {
+          id: 'm-2',
+          role: 'assistant',
+          content: 'Retention is seven years [1].',
+          sources: [
+            {
+              document_id: 'doc-1',
+              document_name: 'policy.pdf',
+              page: 2,
+              chunk_index: 3,
+              text_snippet: 'Records are retained for seven years.',
+            },
+          ],
+        },
+      ],
+    });
+
+    await renderApp();
+
+    expect(await screen.findByTestId('mock-reader')).toBeInTheDocument();
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: '收起' }));
+    });
+    expect(screen.queryByTestId('mock-reader')).not.toBeInTheDocument();
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: /\[1\]/ }));
+    });
+
+    expect(await screen.findByTestId('mock-reader')).toBeInTheDocument();
+    expect(window.location.search).toBe('?doc=doc-1');
   });
 });
 

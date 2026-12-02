@@ -31,6 +31,10 @@ _SCHEMA_COLUMNS: dict[str, tuple[tuple[str, str], ...]] = {
         ("key_insights_json", "TEXT"),
         ("summary_updated_at", "TIMESTAMP"),
     ),
+    "chat_messages": (
+        # T4: the model that produced each assistant reply.
+        ("provider_model", "VARCHAR(64)"),
+    ),
 }
 
 # Portable indexes the model declares. ``create_all`` only builds them for new

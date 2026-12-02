@@ -1,5 +1,40 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { STATUS_LABELS } from './labels';
+
+const SEARCH_DEBOUNCE_MS = 250;
+
+/**
+ * Split conversations into local-calendar day buckets.
+ *
+ * `now` is injectable so the boundary logic can be tested without faking
+ * timers. Missing or unparsable `updated_at` falls into the "earlier" bucket.
+ */
+export function groupConversationsByDay(conversations, now = new Date()) {
+  const todayStart = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+  const yesterdayStart = new Date(
+    now.getFullYear(),
+    now.getMonth(),
+    now.getDate() - 1
+  ).getTime();
+  const groups = [
+    { key: 'today', label: '今天', items: [] },
+    { key: 'yesterday', label: '昨天', items: [] },
+    { key: 'earlier', label: '更早', items: [] },
+  ];
+
+  conversations.forEach((conversation) => {
+    const time = conversation.updated_at ? new Date(conversation.updated_at).getTime() : NaN;
+    if (Number.isFinite(time) && time >= todayStart) {
+      groups[0].items.push(conversation);
+    } else if (Number.isFinite(time) && time >= yesterdayStart) {
+      groups[1].items.push(conversation);
+    } else {
+      groups[2].items.push(conversation);
+    }
+  });
+
+  return groups;
+}
 
 function NavSection({ view, onNavigate, busy }) {
   const items = [
@@ -133,8 +168,15 @@ function ConversationRow({
         onClick={() => onSelect(conversation.id)}
         aria-current={active ? 'true' : undefined}
       >
-        <span className="row-title" title={conversation.title}>
-          {conversation.title}
+        <span className="row-text">
+          <span className="row-title" title={conversation.title}>
+            {conversation.title}
+          </span>
+          {conversation.matched_snippet ? (
+            <span className="row-snippet" title={conversation.matched_snippet}>
+              {conversation.matched_snippet}
+            </span>
+          ) : null}
         </span>
         {conversation.message_count > 0 ? (
           <span className="row-meta">{conversation.message_count}</span>
@@ -185,6 +227,8 @@ function Sidebar({
   hasMoreDocuments,
   hasMoreConversations,
   loadingMore,
+  searchQuery = '',
+  onSearchChange,
   onNavigate,
   onNewChat,
   onUpload,
@@ -202,6 +246,30 @@ function Sidebar({
 }) {
   const [renamingId, setRenamingId] = useState(null);
   const [draft, setDraft] = useState('');
+  const [searchDraft, setSearchDraft] = useState(searchQuery);
+  const searchTimer = useRef(null);
+
+  useEffect(() => {
+    // Keep the field in sync when the parent clears or seeds the query.
+    setSearchDraft(searchQuery);
+  }, [searchQuery]);
+
+  useEffect(
+    () => () => {
+      if (searchTimer.current) clearTimeout(searchTimer.current);
+    },
+    []
+  );
+
+  const handleSearchChange = (event) => {
+    const next = event.target.value;
+    setSearchDraft(next);
+    if (searchTimer.current) clearTimeout(searchTimer.current);
+    searchTimer.current = setTimeout(() => onSearchChange(next), SEARCH_DEBOUNCE_MS);
+  };
+
+  const conversationGroups = groupConversationsByDay(conversations);
+
 
   const startRename = (conversation) => {
     setRenamingId(conversation.id);
@@ -290,30 +358,47 @@ function Sidebar({
           <h2 id="conversations-heading" className="sidebar-heading">
             会话
           </h2>
+          {onSearchChange ? (
+            <input
+              type="search"
+              className="sidebar-search"
+              value={searchDraft}
+              placeholder="搜索会话…"
+              aria-label="搜索会话"
+              onChange={handleSearchChange}
+            />
+          ) : null}
           {conversations.length === 0 ? (
             <p className="sidebar-empty">暂无会话。</p>
           ) : (
             <>
-              <ul className="sidebar-list">
-                {conversations.map((conversation) => (
-                  <ConversationRow
-                    key={conversation.id}
-                    conversation={conversation}
-                    active={conversation.id === activeConversationId}
-                    renaming={conversation.id === renamingId}
-                    draft={draft}
-                    onDraftChange={setDraft}
-                    onStartRename={startRename}
-                    onCommitRename={commitRename}
-                    onCancelRename={() => {
-                      setRenamingId(null);
-                      setDraft('');
-                    }}
-                    onSelect={onSelectConversation}
-                    onDelete={onDeleteConversation}
-                  />
-                ))}
-              </ul>
+              {conversationGroups.map((group) =>
+                group.items.length === 0 ? null : (
+                  <div className="conversation-group" key={group.key}>
+                    <h3 className="conversation-group-heading">{group.label}</h3>
+                    <ul className="sidebar-list">
+                      {group.items.map((conversation) => (
+                        <ConversationRow
+                          key={conversation.id}
+                          conversation={conversation}
+                          active={conversation.id === activeConversationId}
+                          renaming={conversation.id === renamingId}
+                          draft={draft}
+                          onDraftChange={setDraft}
+                          onStartRename={startRename}
+                          onCommitRename={commitRename}
+                          onCancelRename={() => {
+                            setRenamingId(null);
+                            setDraft('');
+                          }}
+                          onSelect={onSelectConversation}
+                          onDelete={onDeleteConversation}
+                        />
+                      ))}
+                    </ul>
+                  </div>
+                )
+              )}
               {hasMoreConversations ? (
                 <LoadMoreButton
                   label="加载更多会话"

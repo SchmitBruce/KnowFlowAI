@@ -1,6 +1,45 @@
 import React, { useEffect, useRef } from 'react';
 
-function Composer({ value, onChange, onSend, onCancel, streaming, disabled, placeholder }) {
+const QUOTE_EXCERPT_LIMIT = 80;
+
+function PendingQuoteCard({ quote, onClear }) {
+  const text = typeof quote.text === 'string' ? quote.text.trim() : '';
+  const excerpt =
+    text.length > QUOTE_EXCERPT_LIMIT ? `${text.slice(0, QUOTE_EXCERPT_LIMIT)}…` : text;
+
+  return (
+    <div className="quote-card" role="note" aria-label="待发送引用">
+      <div className="quote-card-head">
+        <span className="quote-card-source" title={quote.filename || undefined}>
+          摘自《{quote.filename || '未知文档'}》
+          {typeof quote.page === 'number' ? ` · 第 ${quote.page} 页` : ''}
+        </span>
+        <button
+          type="button"
+          className="quote-card-remove"
+          aria-label="移除引用"
+          title="移除引用"
+          onClick={onClear}
+        >
+          ×
+        </button>
+      </div>
+      {excerpt ? <p className="quote-card-text">{excerpt}</p> : null}
+    </div>
+  );
+}
+
+function Composer({
+  value,
+  onChange,
+  onSend,
+  onCancel,
+  streaming,
+  disabled,
+  placeholder,
+  pendingQuote,
+  onClearQuote,
+}) {
   const textareaRef = useRef(null);
 
   useEffect(() => {
@@ -20,16 +59,19 @@ function Composer({ value, onChange, onSend, onCancel, streaming, disabled, plac
   return (
     <div className="input-wrapper">
       <div className="input-box">
-        <textarea
-          ref={textareaRef}
-          value={value}
-          onChange={(event) => onChange(event.target.value)}
-          onKeyDown={handleKeyDown}
-          placeholder={placeholder || '输入消息…'}
-          aria-label="消息"
-          rows="1"
-          disabled={disabled}
-        />
+        <div className="input-main">
+          {pendingQuote ? <PendingQuoteCard quote={pendingQuote} onClear={onClearQuote} /> : null}
+          <textarea
+            ref={textareaRef}
+            value={value}
+            onChange={(event) => onChange(event.target.value)}
+            onKeyDown={handleKeyDown}
+            placeholder={placeholder || '输入消息…'}
+            aria-label="消息"
+            rows="1"
+            disabled={disabled}
+          />
+        </div>
         {streaming ? (
           <button
             type="button"
@@ -45,7 +87,7 @@ function Composer({ value, onChange, onSend, onCancel, streaming, disabled, plac
             type="button"
             className="send-button"
             onClick={onSend}
-            disabled={!value.trim() || disabled}
+            disabled={(!value.trim() && !pendingQuote) || disabled}
             aria-label="发送消息"
           >
             <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">

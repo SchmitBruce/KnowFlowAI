@@ -31,6 +31,7 @@ from app.models.schemas import (
     ConversationRenameRequest,
     ConversationResponse,
     ConversationSummary,
+    ModelCatalogResponse,
     SourceChunk,
 )
 from app.services.conversation_service import (
@@ -39,7 +40,11 @@ from app.services.conversation_service import (
 )
 from app.services.document_processor import RetrievedChunk
 from app.services.document_service import DocumentNotFoundError, DocumentService
-from app.services.rag_service import rag_service
+from app.services.rag_service import (
+    GenerationResult,
+    ProviderUnavailableError,
+    rag_service,
+)
 
 router = APIRouter()
 logger = logging.getLogger(__name__)
@@ -47,7 +52,8 @@ logger = logging.getLogger(__name__)
 CHAT_ERROR_DETAIL = "Unable to process the chat request."
 CONVERSATION_NOT_FOUND_DETAIL = "Conversation not found."
 DOCUMENT_NOT_FOUND_DETAIL = "Document not found."
-DOCUMENT_SWITCH_DETAIL = "A conversation cannot be switched to a different document."
+DOCUMENT_SWITCH_DETAIL = "已落库会话不能更换关联文档。"
+PROVIDER_UNAVAILABLE_DETAIL = "该模型未配置密钥，无法使用。"
 GENERATION_FAILED_MESSAGE = "The answer could not be generated. Please retry."
 INTERNAL_ERROR_MESSAGE = "The answer could not be completed. Please retry."
 
@@ -72,6 +78,7 @@ def _message_response(message: ChatMessage) -> ChatMessageResponse:
         role=message.role,
         content=message.content,
         sources=_source_chunks(message),
+        provider_model=message.provider_model,
         created_at=message.created_at,
     )
 
@@ -87,7 +94,11 @@ def _conversation_response(conversation: Conversation) -> ConversationResponse:
     )
 
 
-def _conversation_summary(conversation: Conversation, message_count: int) -> ConversationSummary:
+def _conversation_summary(
+    conversation: Conversation,
+    message_count: int,
+    matched_snippet: str | None = None,
+) -> ConversationSummary:
     document = conversation.document
     return ConversationSummary(
         id=conversation.id,
@@ -95,6 +106,7 @@ def _conversation_summary(conversation: Conversation, message_count: int) -> Con
         document_name=document.original_filename if document is not None else None,
         title=conversation.title,
         message_count=message_count,
+        matched_snippet=matched_snippet,
         created_at=conversation.created_at,
         updated_at=conversation.updated_at,
     )
@@ -145,19 +157,16 @@ def _prepare_chat(
             payload.conversation_id,
             owner_id=current_user.id,
         )
-        if (
-            conversation.document_id is not None
-            and payload.document_id is not None
-            and conversation.document_id != payload.document_id
-        ):
+        # The document scope is fixed when the conversation is first stored.
+        # Silently attaching one on a later turn would let a thread change
+        # sources mid-conversation, so an explicit mismatch is a conflict.
+        if payload.document_id is not None and conversation.document_id != payload.document_id:
             raise HTTPException(status_code=409, detail=DOCUMENT_SWITCH_DETAIL)
         history = service.recent_history(
             conversation.id,
             owner_id=current_user.id,
             limit=get_settings().chat_history_limit,
         )
-        if conversation.document_id is None and payload.document_id is not None:
-            conversation.document_id = payload.document_id
         is_new = False
     else:
         conversation = service.create_conversation(
@@ -184,6 +193,7 @@ def _persist_exchange(
     user_content: str,
     assistant_content: str,
     sources: list[SourceChunk],
+    provider_model: str | None,
 ) -> str:
     """Store one exchange in its own session and return the assistant message id.
 
@@ -199,6 +209,7 @@ def _persist_exchange(
             user_content=user_content,
             assistant_content=assistant_content,
             sources=[source.model_dump() for source in sources],
+            provider_model=provider_model,
         )
         return message.id
     finally:
@@ -259,9 +270,14 @@ async def _event_stream(
     document_id: str | None,
     is_new: bool,
     request_id: str,
+    provider: str | None,
+    planned_provider_model: str | None,
 ) -> AsyncIterator[str]:
     """Emit the ADR-003 frame sequence and persist what was generated."""
-    yield StreamStarted(conversation_id=conversation_id).to_sse()
+    yield StreamStarted(
+        conversation_id=conversation_id,
+        provider_model=planned_provider_model,
+    ).to_sse()
 
     chunks: list[RetrievedChunk] = []
     sources: list[SourceChunk] = []
@@ -271,6 +287,7 @@ async def _event_stream(
     first_token_ms: int | None = None
     token_stream = None
     persist_started = False
+    result = GenerationResult()
 
     try:
         try:
@@ -304,7 +321,12 @@ async def _event_stream(
             started_at = time.perf_counter()
             try:
                 token_stream = rag_service.stream_answer(
-                    message, chunks, history, coverage=coverage
+                    message,
+                    chunks,
+                    history,
+                    coverage=coverage,
+                    provider=provider,
+                    result=result,
                 )
                 async for text in iterate_in_threadpool(token_stream):
                     if first_token_ms is None:
@@ -340,6 +362,7 @@ async def _event_stream(
                     user_content=message,
                     assistant_content="".join(parts),
                     sources=sources,
+                    provider_model=result.provider_model,
                 )
             except Exception:
                 finish_reason = "error"
@@ -367,6 +390,7 @@ async def _event_stream(
             message_id=message_id,
             finish_reason=finish_reason,
             token_count=len(parts),
+            provider_model=result.provider_model or planned_provider_model,
         ).to_sse()
     finally:
         # Cancellation (client disconnect) skips everything after the awaited
@@ -381,6 +405,7 @@ async def _event_stream(
                     user_content=message,
                     assistant_content="".join(parts),
                     sources=sources,
+                    provider_model=result.provider_model,
                 )
                 logger.info(
                     "persisted a partial answer after the client disconnected",
@@ -434,6 +459,7 @@ async def chat(
     prep = _prepare_chat(payload, db, current_user)
     conversation = prep.conversation
     current_history = [*prep.history, {"role": "user", "content": payload.message}]
+    result = GenerationResult()
 
     try:
         # Retrieval and generation are blocking; keep them off the event loop
@@ -444,13 +470,22 @@ async def chat(
             history=current_history,
             document_id=prep.retrieval_document_id,
             owner_id=current_user.id,
+            provider=payload.provider,
+            result=result,
         )
         ConversationService(db).record_exchange(
             conversation,
             user_content=payload.message,
             assistant_content=response,
             sources=[source.model_dump() for source in sources],
+            provider_model=result.provider_model,
         )
+    except ProviderUnavailableError:
+        db.rollback()
+        raise HTTPException(
+            status_code=409,
+            detail=PROVIDER_UNAVAILABLE_DETAIL,
+        ) from None
     except Exception:
         db.rollback()
         logger.exception(
@@ -483,6 +518,16 @@ async def chat_stream(
 ) -> StreamingResponse:
     """Stream a grounded answer as server-sent events (ADR-003, P2-06)."""
     prep = _prepare_chat(payload, db, current_user)
+    try:
+        # Reject an unavailable explicit model before the first frame; the
+        # ``start`` event also carries the resolved signature.
+        planned_provider_model = rag_service.provider_model_for(payload.provider)
+    except ProviderUnavailableError:
+        db.rollback()
+        raise HTTPException(
+            status_code=409,
+            detail=PROVIDER_UNAVAILABLE_DETAIL,
+        ) from None
     # Commit before the first frame: ``start`` publishes this id and the
     # generator persists through a separate session.
     db.commit()
@@ -498,6 +543,8 @@ async def chat_stream(
             document_id=prep.retrieval_document_id,
             is_new=prep.is_new,
             request_id=getattr(request.state, "request_id", "-"),
+            provider=payload.provider,
+            planned_provider_model=planned_provider_model,
         ),
         media_type="text/event-stream",
         headers={
@@ -507,10 +554,19 @@ async def chat_stream(
     )
 
 
+@router.get("/models", response_model=ModelCatalogResponse)
+def list_models(
+    current_user: User = Depends(get_current_user),
+) -> ModelCatalogResponse:
+    """Return the selectable models without exposing credentials."""
+    return rag_service.get_model_catalog()
+
+
 @router.get("/", response_model=ConversationListResponse)
 def list_conversations(
     limit: int = Query(50, ge=1, le=200),
     offset: int = Query(0, ge=0),
+    q: str | None = Query(default=None, max_length=200),
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ) -> ConversationListResponse:
@@ -519,11 +575,12 @@ def list_conversations(
         owner_id=current_user.id,
         limit=limit,
         offset=offset,
+        query=q,
     )
     return ConversationListResponse(
         conversations=[
-            _conversation_summary(conversation, message_count)
-            for conversation, message_count in rows
+            _conversation_summary(conversation, message_count, matched_snippet)
+            for conversation, message_count, matched_snippet in rows
         ],
         total=total,
     )

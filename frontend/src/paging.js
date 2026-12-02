@@ -50,15 +50,17 @@ export async function loadDocumentPages(pageCount) {
 }
 
 /** Fetch the first `pageCount` conversation pages as one list. */
-export async function loadConversationPages(pageCount) {
+export async function loadConversationPages(pageCount, { query = '' } = {}) {
   const count = clampPageCount(pageCount);
   const pages = await Promise.all(
-    Array.from({ length: count }, (_, index) =>
-      listConversations({
+    Array.from({ length: count }, (_, index) => {
+      const params = {
         limit: CONVERSATION_PAGE_SIZE,
         offset: index * CONVERSATION_PAGE_SIZE,
-      })
-    )
+      };
+      if (query) params.query = query;
+      return listConversations(params);
+    })
   );
   return {
     conversations: dedupeById(pages.flatMap((page) => page.conversations || [])),

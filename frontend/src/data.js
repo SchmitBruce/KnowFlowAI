@@ -131,10 +131,33 @@ export async function downloadDocumentFile(documentId, filename) {
   }
 }
 
-export async function listConversations({ limit = 50, offset = 0 } = {}) {
-  const response = await api.get(apiUrl('/api/chat/'), {
-    params: { limit, offset },
-  });
+/**
+ * List conversations one page at a time.
+ *
+ * The backend still pages by `limit`/`offset`; the sidebar contract is
+ * page-based, so those two are derived here. Legacy callers that pass
+ * `limit`/`offset` directly keep working.
+ */
+export async function listConversations({
+  page = 1,
+  pageSize = 20,
+  query = '',
+  limit,
+  offset,
+} = {}) {
+  const size = Number.isFinite(pageSize) && pageSize > 0 ? Math.floor(pageSize) : 20;
+  const safePage = Number.isFinite(page) && page > 0 ? Math.floor(page) : 1;
+  const params = {
+    limit: limit ?? size,
+    offset: offset ?? (safePage - 1) * size,
+  };
+  if (query) params.q = query;
+  const response = await api.get(apiUrl('/api/chat/'), { params });
+  return response.data;
+}
+
+export async function getChatModels() {
+  const response = await api.get(apiUrl('/api/chat/models'));
   return response.data;
 }
 

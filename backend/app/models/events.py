@@ -42,6 +42,7 @@ class StreamStarted(StreamEvent):
     event: ClassVar[str] = "start"
 
     conversation_id: str
+    provider_model: str | None = None
 
 
 class StreamSources(StreamEvent):
@@ -78,3 +79,4 @@ class StreamClosed(StreamEvent):
     message_id: str | None = None
     finish_reason: FinishReason = "complete"
     token_count: int = Field(default=0, ge=0)
+    provider_model: str | None = None

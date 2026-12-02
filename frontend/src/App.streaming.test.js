@@ -4,7 +4,12 @@ import userEvent from '@testing-library/user-event';
 import App from './App';
 import { api } from './auth';
 import { streamAnswer } from './chatStream';
-import { getDocumentStats, listConversations, listDocuments } from './data';
+import {
+  getChatModels,
+  getDocumentStats,
+  listConversations,
+  listDocuments,
+} from './data';
 
 jest.mock('./chatStream', () => ({ streamAnswer: jest.fn() }));
 jest.mock('./data', () => ({
@@ -19,6 +24,7 @@ jest.mock('./data', () => ({
   getDocumentStats: jest.fn(),
   getDocumentPreview: jest.fn(),
   generateQuiz: jest.fn(),
+  getChatModels: jest.fn(),
 }));
 
 const DOCUMENT = {
@@ -44,7 +50,8 @@ async function renderApp() {
   await act(async () => {
     render(<App />);
   });
-  await screen.findByText('policy.pdf');
+  // The document name appears in the sidebar row and the topbar selector.
+  await screen.findAllByText('policy.pdf');
 }
 
 async function sendQuestion(text) {
@@ -61,15 +68,40 @@ async function sendQuestion(text) {
 
 beforeEach(() => {
   jest.clearAllMocks();
-  jest.spyOn(api, 'get').mockImplementation((url) =>
-    String(url).includes('/api/auth/me')
-      ? Promise.resolve({ data: SIGNED_IN_USER })
-      : Promise.reject(new Error(`Unexpected api.get: ${url}`))
-  );
+  jest.spyOn(api, 'get').mockImplementation((url) => {
+    const target = String(url);
+    if (target.includes('/api/auth/me')) return Promise.resolve({ data: SIGNED_IN_USER });
+    if (target.includes('/api/chat/models')) {
+      return Promise.resolve({
+        data: {
+          default_provider: 'deepseek',
+          offline_mode: false,
+          models: [
+            {
+              provider: 'deepseek',
+              model_name: 'deepseek-chat',
+              label: 'DeepSeek',
+              available: true,
+            },
+          ],
+        },
+      });
+    }
+    return Promise.reject(new Error(`Unexpected api.get: ${url}`));
+  });
   window.localStorage.clear();
   window.history.replaceState({}, '', '/chat');
   listDocuments.mockResolvedValue({ documents: [DOCUMENT], total: 1, page: 1, page_size: 20 });
   listConversations.mockResolvedValue({ conversations: [], total: 0 });
+  getChatModels.mockResolvedValue({
+    default_provider: 'deepseek',
+    offline_mode: false,
+    models: [
+      { provider: 'deepseek', model_name: 'deepseek-chat', label: 'DeepSeek', available: true },
+      { provider: 'gemini', model_name: 'gemini-1.5-pro', label: 'Gemini', available: true },
+      { provider: 'openai', model_name: 'gpt-4o-mini', label: 'OpenAI', available: false },
+    ],
+  });
   getDocumentStats.mockResolvedValue({
     total: 1,
     ready: 1,
@@ -113,8 +145,7 @@ describe('App streaming flow', () => {
     await sendQuestion('How long is retention?');
 
     expect(await screen.findByText(/Retention is seven years/)).toBeInTheDocument();
-    expect(screen.getByText('[1]')).toBeInTheDocument();
-    expect(screen.getByText('Records are retained for seven years.')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /\[1\]/ })).toBeInTheDocument();
     expect(streamAnswer).toHaveBeenCalledWith(
       expect.objectContaining({
         message: 'How long is retention?',
@@ -167,5 +198,33 @@ describe('App streaming flow', () => {
     await waitFor(() =>
       expect(screen.queryByRole('button', { name: '停止生成' })).not.toBeInTheDocument()
     );
+  });
+
+  it('forwards the manually selected provider and shows the answering model', async () => {
+    signIn();
+    streamAnswer.mockImplementation(async ({ onEvent }) => {
+      onEvent('start', {
+        conversation_id: 'conv-1',
+        provider_model: 'gemini/gemini-1.5-pro',
+      });
+      onEvent('token', { text: 'Gemini answered.' });
+      onEvent('close', {
+        finish_reason: 'complete',
+        message_id: 'm-1',
+        provider_model: 'gemini/gemini-1.5-pro',
+      });
+    });
+
+    await renderApp();
+
+    const picker = await screen.findByRole('combobox', { name: '选择模型' });
+    await userEvent.selectOptions(picker, 'gemini');
+
+    await sendQuestion('Which model is this?');
+
+    expect(streamAnswer).toHaveBeenCalledWith(
+      expect.objectContaining({ provider: 'gemini' })
+    );
+    expect(await screen.findByText('gemini/gemini-1.5-pro')).toBeInTheDocument();
   });
 });

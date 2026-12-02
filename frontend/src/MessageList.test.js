@@ -116,6 +116,40 @@ describe('MessageList', () => {
     expect(onRetry).toHaveBeenCalledWith('What is the retention period?');
   });
 
+  it('turns inline [n] markers and source chips into citation actions', async () => {
+    const onCitationClick = jest.fn();
+    const source = {
+      document_id: 'doc-1',
+      document_name: 'policy.pdf',
+      page: 2,
+      chunk_index: 3,
+      text_snippet: 'Records are retained for seven years.',
+    };
+
+    render(
+      <MessageList
+        messages={[
+          assistant({
+            content: 'Retention is seven years [1].',
+            sources: [source],
+          }),
+        ]}
+        onRetry={jest.fn()}
+        onUploadClick={jest.fn()}
+        onCitationClick={onCitationClick}
+        endRef={endRef}
+      />
+    );
+
+    // [1] in the prose becomes an inline citation button.
+    await userEvent.click(screen.getByRole('button', { name: '1' }));
+    expect(onCitationClick).toHaveBeenCalledWith(source, 1);
+
+    // The source chip below the answer opens the same target.
+    await userEvent.click(screen.getByRole('button', { name: /\[1\]/ }));
+    expect(onCitationClick).toHaveBeenCalledTimes(2);
+  });
+
   it('marks a cancelled answer as partially saved', () => {
     render(
       <MessageList

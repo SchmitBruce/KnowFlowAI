@@ -3,10 +3,15 @@ from __future__ import annotations
 import logging
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, cast
 
 from app.core.config import Settings, get_settings
-from app.models.schemas import SourceChunk
+from app.models.schemas import (
+    LlmProviderName,
+    ModelCatalogItem,
+    ModelCatalogResponse,
+    SourceChunk,
+)
 from app.services.document_processor import (
     DocumentProcessor,
     RetrievedChunk,
@@ -24,6 +29,44 @@ except ImportError:
     OpenAI = None
 
 logger = logging.getLogger(__name__)
+
+# Provider order is a deployment setting; these are the only names the service
+# can dispatch to and every one of them has a human label in the catalog.
+PROVIDER_LABELS: dict[str, str] = {
+    "deepseek": "DeepSeek",
+    "gemini": "Gemini",
+    "openai": "OpenAI",
+}
+PROVIDER_ORDER: tuple[str, ...] = ("deepseek", "gemini", "openai")
+
+
+class ProviderUnavailableError(LookupError):
+    """Raised when an explicitly requested provider has no API key configured."""
+
+    def __init__(self, provider: str) -> None:
+        super().__init__(f"Provider '{provider}' is not configured.")
+        self.provider = provider
+
+
+class ProviderGenerationError(RuntimeError):
+    """Raised when an explicitly requested provider fails to produce an answer."""
+
+    def __init__(self, provider: str) -> None:
+        super().__init__(f"Provider '{provider}' did not produce an answer.")
+        self.provider = provider
+
+
+@dataclass
+class GenerationResult:
+    """The model that actually answered, so the caller can sign the message.
+
+    A mutable out-parameter keeps ``generate_response``/``stream_answer``
+    return values unchanged while still exposing the resolved provider to the
+    router that persists the exchange.
+    """
+
+    provider_model: str | None = None
+
 
 BROAD_QUERY_KEYWORDS = (
     "summary",
@@ -177,6 +220,81 @@ class RAGService:
             logger.exception("DeepSeek client initialization failed")
             self._deepseek_client = None
         return self._deepseek_client
+
+    def _model_name(self, provider: str) -> str:
+        names = {
+            "deepseek": self.settings.deepseek_chat_model,
+            "gemini": self.settings.gemini_model,
+            "openai": self.settings.openai_chat_model,
+        }
+        return names[provider]
+
+    def _provider_configured(self, provider: str) -> bool:
+        """Whether the deployment holds a key for this provider.
+
+        SDK availability is deliberately not part of this check: the catalog
+        contract is about configuration, and an installed-but-broken SDK is a
+        generation error, not a missing model.
+        """
+        keys = {
+            "deepseek": self.settings.deepseek_api_key_value,
+            "gemini": self.settings.google_api_key_value,
+            "openai": self.settings.openai_api_key_value,
+        }
+        return bool(keys.get(provider))
+
+    def _provider_model(self, provider: str) -> str:
+        return f"{provider}/{self._model_name(provider)}"
+
+    def _ordered_providers(self) -> list[str]:
+        """Configured order first, then any missing known provider.
+
+        The catalog always lists the three named models even when an operator
+        narrows ``llm_provider_order``.
+        """
+        ordered = list(dict.fromkeys([*self.settings.llm_provider_order_list, *PROVIDER_ORDER]))
+        return [name for name in ordered if name in PROVIDER_LABELS]
+
+    def _default_provider(self) -> str | None:
+        for name in self._ordered_providers():
+            if self._provider_configured(name):
+                return name
+        return None
+
+    def get_model_catalog(self) -> ModelCatalogResponse:
+        """Describe selectable models without ever exposing a key."""
+        default = self._default_provider()
+        items = [
+            ModelCatalogItem(
+                provider=cast(LlmProviderName, name),
+                model_name=self._model_name(name),
+                label=PROVIDER_LABELS[name],
+                available=self._provider_configured(name),
+            )
+            for name in self._ordered_providers()
+        ]
+        return ModelCatalogResponse(
+            default_provider=cast(LlmProviderName, default) if default else None,
+            offline_mode=default is None,
+            models=items,
+        )
+
+    def _require_provider(self, provider: str) -> None:
+        if provider not in PROVIDER_LABELS or not self._provider_configured(provider):
+            raise ProviderUnavailableError(provider)
+
+    def provider_model_for(self, provider: str | None) -> str:
+        """Resolve the model signature a request will use.
+
+        Raises ``ProviderUnavailableError`` for an explicitly requested
+        provider without a key. ``None`` resolves to the first available
+        provider, or ``"offline"`` when the deployment has no model at all.
+        """
+        if provider is not None:
+            self._require_provider(provider)
+            return self._provider_model(provider)
+        selected = self._default_provider()
+        return self._provider_model(selected) if selected else "offline"
 
     def _generate_with_gemini(self, prompt: str, temperature: float | None = None) -> str | None:
         model = self._get_gemini_model()
@@ -348,16 +466,44 @@ Answer based on the document content. State clearly when the answer is not prese
         history: list[dict[str, str]] | None = None,
         *,
         coverage: CoverageInfo | None = None,
+        provider: str | None = None,
+        result: GenerationResult | None = None,
     ) -> str:
-        """Generate a grounded response using conversation history and retrieved context."""
+        """Generate a grounded response using conversation history and retrieved context.
+
+        With an explicit ``provider`` the answer must come from that model:
+        a missing key raises ``ProviderUnavailableError`` and a failed call
+        raises, never falling back to another provider or to offline text.
+        Without one, the configured fallback chain still applies.
+        """
         prompt = self._build_prompt(query, context_chunks, history, coverage=coverage)
 
-        for _, generate in self._batch_generators():
+        if provider is not None:
+            self._require_provider(provider)
+            response = self._batch_generator_for(provider)(prompt)
+            if not response:
+                raise ProviderGenerationError(provider)
+            if result is not None:
+                result.provider_model = self._provider_model(provider)
+            return response
+
+        for name, generate in self._batch_generators():
             response = generate(prompt)
             if response:
+                if result is not None:
+                    result.provider_model = self._provider_model(name)
                 return response
 
+        if result is not None:
+            result.provider_model = "offline"
         return self._offline_answer(context_chunks)
+
+    def _batch_generator_for(self, provider: str) -> Callable[[str], str | None]:
+        return {
+            "deepseek": self._generate_with_deepseek,
+            "gemini": self._generate_with_gemini,
+            "openai": self._generate_with_openai,
+        }[provider]
 
     def _batch_generators(
         self, temperature: float | None = None
@@ -455,6 +601,13 @@ Answer based on the document content. State clearly when the answer is not prese
             client, self.settings.deepseek_chat_model, prompt
         )
 
+    def _streamer_for(self, provider: str) -> Callable[[str], Iterator[str]]:
+        return {
+            "deepseek": self._stream_with_deepseek,
+            "gemini": self._stream_with_gemini,
+            "openai": self._stream_with_openai,
+        }[provider]
+
     def stream_answer(
         self,
         query: str,
@@ -462,6 +615,8 @@ Answer based on the document content. State clearly when the answer is not prese
         history: list[dict[str, str]] | None = None,
         *,
         coverage: CoverageInfo | None = None,
+        provider: str | None = None,
+        result: GenerationResult | None = None,
     ) -> Iterator[str]:
         """Yield text deltas for one answer.
 
@@ -470,14 +625,31 @@ Answer based on the document content. State clearly when the answer is not prese
         already rendered part of an answer would splice two different voices into
         one reply, so a mid-stream failure is raised to the caller instead
         (ADR-003 2.4).
+
+        An explicit ``provider`` disables failover entirely: a missing key
+        raises before the first frame and any failure is surfaced.
         """
         prompt = self._build_prompt(query, context_chunks, history, coverage=coverage)
 
-        for name, provider in self._stream_providers():
+        if provider is not None:
+            self._require_provider(provider)
+            produced = False
+            for text in self._streamer_for(provider)(prompt):
+                produced = True
+                if result is not None:
+                    result.provider_model = self._provider_model(provider)
+                yield text
+            if not produced:
+                raise ProviderGenerationError(provider)
+            return
+
+        for name, streamer in self._stream_providers():
             produced = False
             try:
-                for text in provider(prompt):
+                for text in streamer(prompt):
                     produced = True
+                    if result is not None:
+                        result.provider_model = self._provider_model(name)
                     yield text
             except Exception:
                 if produced:
@@ -490,6 +662,8 @@ Answer based on the document content. State clearly when the answer is not prese
             if produced:
                 return
 
+        if result is not None:
+            result.provider_model = "offline"
         yield self._offline_answer(context_chunks)
 
     def _result_limit(self, query: str) -> int:
@@ -683,6 +857,8 @@ Answer based on the document content. State clearly when the answer is not prese
         *,
         owner_id: str,
         document_page_count: int | None = None,
+        provider: str | None = None,
+        result: GenerationResult | None = None,
     ) -> tuple[str, list[SourceChunk]]:
         """Retrieve relevant chunks and generate an answer with structured citations."""
         context_chunks, coverage = self.retrieve(
@@ -692,7 +868,12 @@ Answer based on the document content. State clearly when the answer is not prese
             document_page_count=document_page_count,
         )
         response = self.generate_response(
-            user_query, context_chunks, history, coverage=coverage
+            user_query,
+            context_chunks,
+            history,
+            coverage=coverage,
+            provider=provider,
+            result=result,
         )
         return response, self.build_sources(context_chunks)
 

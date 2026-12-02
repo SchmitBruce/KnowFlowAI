@@ -37,8 +37,13 @@ def split_frame(frame: str) -> tuple[str, dict]:
 def test_start_frame_matches_the_documented_wire_format() -> None:
     frame = StreamStarted(conversation_id="conv-1").to_sse()
 
-    assert frame == 'event: start\ndata: {"conversation_id":"conv-1"}\n\n'
-    assert split_frame(frame) == ("start", {"conversation_id": "conv-1"})
+    assert frame == (
+        'event: start\ndata: {"conversation_id":"conv-1","provider_model":null}\n\n'
+    )
+    assert split_frame(frame) == (
+        "start",
+        {"conversation_id": "conv-1", "provider_model": None},
+    )
 
 
 def test_token_text_cannot_break_the_frame() -> None:
@@ -89,6 +94,7 @@ def test_close_frame_carries_the_finish_reason() -> None:
             message_id="msg-9",
             finish_reason="complete",
             token_count=12,
+            provider_model="deepseek/deepseek-chat",
         ).to_sse()
     )
 
@@ -98,6 +104,7 @@ def test_close_frame_carries_the_finish_reason() -> None:
         "message_id": "msg-9",
         "finish_reason": "complete",
         "token_count": 12,
+        "provider_model": "deepseek/deepseek-chat",
     }
 
 
@@ -108,3 +115,4 @@ def test_close_frame_defaults_for_a_stream_that_produced_nothing() -> None:
     assert payload["message_id"] is None
     assert payload["finish_reason"] == "complete"
     assert payload["token_count"] == 0
+    assert payload["provider_model"] is None

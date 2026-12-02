@@ -53,6 +53,9 @@ class FakeStreamRag:
     def build_sources(self, chunks: list[Any]) -> list[SourceChunk]:
         return [CITED_SOURCE]
 
+    def provider_model_for(self, provider: str | None) -> str:
+        return f"{provider}/test-model" if provider else "offline"
+
     def stream_answer(
         self,
         message: str,
@@ -60,8 +63,12 @@ class FakeStreamRag:
         history: list[dict[str, str]] | None = None,
         *,
         coverage: Any = None,
+        provider: str | None = None,
+        result: Any = None,
     ) -> Iterator[str]:
         self.histories.append(list(history or []))
+        if result is not None:
+            result.provider_model = self.provider_model_for(provider)
         if self.stream_error is not None:
             raise self.stream_error
         for index, token in enumerate(self.tokens):

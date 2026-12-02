@@ -2,7 +2,13 @@ import React from 'react';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import App from './App';
 import { api } from './auth';
-import { getDocumentStats, listConversations, listDocuments, uploadDocument } from './data';
+import {
+  getChatModels,
+  getDocumentStats,
+  listConversations,
+  listDocuments,
+  uploadDocument,
+} from './data';
 
 jest.mock('./chatStream', () => ({ streamAnswer: jest.fn() }));
 jest.mock('./data', () => ({
@@ -17,6 +23,7 @@ jest.mock('./data', () => ({
   getDocumentStats: jest.fn(),
   getDocumentPreview: jest.fn(),
   generateQuiz: jest.fn(),
+  getChatModels: jest.fn(),
 }));
 
 const PROCESSING = {
@@ -67,6 +74,13 @@ beforeEach(() => {
   window.localStorage.clear();
   window.history.replaceState({}, '', '/chat');
   listConversations.mockResolvedValue({ conversations: [], total: 0 });
+  getChatModels.mockResolvedValue({
+    default_provider: 'deepseek',
+    offline_mode: false,
+    models: [
+      { provider: 'deepseek', model_name: 'deepseek-chat', label: 'DeepSeek', available: true },
+    ],
+  });
   getDocumentStats.mockResolvedValue({
     total: 1,
     ready: 1,

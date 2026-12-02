@@ -7,8 +7,9 @@ import MessageList from './MessageList';
 import QuizView from './QuizView';
 import Sidebar from './Sidebar';
 import AccountSettingsModal from './components/AccountSettingsModal';
+import DocumentReader from './components/DocumentReader';
 import WorkspaceShell from './components/WorkspaceShell';
-import { ErrorBoundary } from './components/WorkspaceStates';
+import { ErrorBoundary, OfflineModeBadge } from './components/WorkspaceStates';
 import {
   apiErrorMessage,
   consumeIntendedUrl,
@@ -23,6 +24,7 @@ import { streamAnswer } from './chatStream';
 import {
   deleteConversation,
   deleteDocument,
+  getChatModels,
   getConversation,
   reindexDocument,
   renameConversation,
@@ -102,8 +104,114 @@ function toMessage(message) {
     role: message.role,
     content: message.content,
     sources: message.sources || [],
+    provider_model: message.provider_model || null,
     status: 'done',
   };
+}
+
+const QUOTE_INSTRUCTIONS = {
+  explain: '请解释这段内容。',
+  summarize: '请总结这段内容。',
+  rewrite: '请改写这段内容。',
+};
+
+/** Build the same Markdown quote block for direct actions and pending quotes. */
+function buildQuoteMessage({ filename, page, text, instruction }) {
+  const pageLabel = typeof page === 'number' && page > 0 ? `第 ${page} 页` : '';
+  const header = `> 摘自《${filename || '未知文档'}》${pageLabel}：`;
+  const body = `> “${String(text || '').trim()}”`;
+  const suffix = String(instruction || '').trim();
+  return suffix ? `${header}\n${body}\n\n${suffix}` : `${header}\n${body}`;
+}
+
+function normalizeModelCatalog(data) {
+  const models = data && Array.isArray(data.models) ? data.models : [];
+  return {
+    default_provider: (data && data.default_provider) || null,
+    offline_mode: Boolean(data && data.offline_mode) || models.every((model) => !model.available),
+    models,
+  };
+}
+
+function ChatTopbar({
+  readerOpen,
+  canOpenReader,
+  onOpenReader,
+  onOpenHistory,
+  onNewChat,
+  documents,
+  activeDocumentId,
+  onSelectDocument,
+  modelCatalog,
+  selectedProvider,
+  onSelectProvider,
+  busy,
+}) {
+  const models = (modelCatalog && modelCatalog.models) || [];
+  const offline =
+    !modelCatalog || modelCatalog.offline_mode || models.every((model) => !model.available);
+
+  return (
+    <header className="chat-topbar">
+      <div className="chat-topbar-main">
+        <button type="button" className="ghost-button" onClick={onNewChat} disabled={busy}>
+          + 新建对话
+        </button>
+        {readerOpen ? (
+          <button type="button" className="ghost-button" onClick={onOpenHistory}>
+            历史对话
+          </button>
+        ) : null}
+        <select
+          className="chat-document-select"
+          aria-label="切换文档"
+          value={activeDocumentId || ''}
+          onChange={(event) => onSelectDocument(event.target.value || null)}
+          disabled={busy}
+        >
+          <option value="">不限定文档</option>
+          {documents.map((document) => (
+            <option key={document.id} value={document.id}>
+              {document.filename}
+            </option>
+          ))}
+        </select>
+      </div>
+
+      <div className="chat-topbar-actions">
+        {modelCatalog === null ? null : offline ? (
+          <OfflineModeBadge />
+        ) : (
+          <label className="model-picker">
+            <span className="model-picker-label">模型</span>
+            <select
+              className="model-picker-select"
+              aria-label="选择模型"
+              value={selectedProvider || ''}
+              onChange={(event) => onSelectProvider(event.target.value || null)}
+            >
+              {models.map((model) => (
+                <option key={model.provider} value={model.provider} disabled={!model.available}>
+                  {model.label}
+                  {model.available ? '' : '（未配置密钥）'}
+                </option>
+              ))}
+            </select>
+          </label>
+        )}
+        {readerOpen ? null : (
+          <button
+            type="button"
+            className="ghost-button"
+            onClick={onOpenReader}
+            disabled={!canOpenReader}
+          >
+            打开对照阅读器
+          </button>
+        )}
+      </div>
+    </header>
+  );
 }
 
 function App() {
@@ -145,6 +253,16 @@ function App() {
   const [loadingMore, setLoadingMore] = useState(null);
   const [indexPollAttempts, setIndexPollAttempts] = useState(0);
   const [error, setError] = useState(null);
+  // T4 three-pane state: the reader owns its own document scope so a citation
+  // from another document never rewrites the conversation's document_id.
+  const [readerOpen, setReaderOpen] = useState(false);
+  const [readerDocumentId, setReaderDocumentId] = useState(null);
+  const [citationTarget, setCitationTarget] = useState(null);
+  const [sidebarDrawerOpen, setSidebarDrawerOpen] = useState(false);
+  const [pendingQuote, setPendingQuote] = useState(null);
+  const [conversationQuery, setConversationQuery] = useState('');
+  const [modelCatalog, setModelCatalog] = useState(null);
+  const [manualProvider, setManualProvider] = useState(null);
 
   const abortRef = useRef(null);
   const endRef = useRef(null);
@@ -155,6 +273,9 @@ function App() {
   // sidebar grew while they were waiting on the API.
   const documentPagesRef = useRef(1);
   const conversationPagesRef = useRef(1);
+  // Search results can arrive out of order; only the latest query may apply.
+  const conversationQueryRef = useRef('');
+  const searchSeqRef = useRef(0);
 
   useEffect(() => {
     documentPagesRef.current = documentPages;
@@ -163,6 +284,32 @@ function App() {
   useEffect(() => {
     conversationPagesRef.current = conversationPages;
   }, [conversationPages]);
+
+  useEffect(() => {
+    conversationQueryRef.current = conversationQuery;
+  }, [conversationQuery]);
+
+  const catalogModels = (modelCatalog && modelCatalog.models) || [];
+  const isProviderAvailable = (provider) =>
+    catalogModels.some((model) => model.provider === provider && model.available);
+  const preferredProvider =
+    session && session.user ? session.user.preferred_llm_provider || null : null;
+  const firstAvailableProvider =
+    catalogModels.find((model) => model.available)?.provider || null;
+  let selectedProvider = null;
+  if (manualProvider && isProviderAvailable(manualProvider)) {
+    selectedProvider = manualProvider;
+  } else if (preferredProvider && isProviderAvailable(preferredProvider)) {
+    selectedProvider = preferredProvider;
+  } else if (
+    modelCatalog &&
+    modelCatalog.default_provider &&
+    isProviderAvailable(modelCatalog.default_provider)
+  ) {
+    selectedProvider = modelCatalog.default_provider;
+  } else {
+    selectedProvider = firstAvailableProvider;
+  }
 
   const applyDocuments = useCallback((page) => {
     setDocuments(page.documents || []);
@@ -175,8 +322,16 @@ function App() {
   }, []);
 
   const applyConversation = useCallback((conversation) => {
+    const documentId = conversation.document_id || null;
     setActiveConversationId(conversation.id);
-    setActiveDocumentId(conversation.document_id || null);
+    setActiveDocumentId(documentId);
+    // A stored conversation is already scoped to one document, so opening it
+    // lands in the 55:45 reading layout by default.
+    setReaderDocumentId(documentId);
+    setReaderOpen(Boolean(documentId));
+    setSidebarDrawerOpen(false);
+    setPendingQuote(null);
+    setCitationTarget(null);
     setMessages((conversation.messages || []).map(toMessage));
   }, []);
 
@@ -199,6 +354,14 @@ function App() {
         setActiveDocumentId(null);
         setError(null);
         setSettingsOpen(false);
+        setReaderOpen(false);
+        setReaderDocumentId(null);
+        setCitationTarget(null);
+        setSidebarDrawerOpen(false);
+        setPendingQuote(null);
+        setConversationQuery('');
+        setModelCatalog(null);
+        setManualProvider(null);
         setView('home');
         if (reason === 'expired') {
           // 保留地址栏的深链，登录成功后据此跳回；不把登录页写进历史。
@@ -230,6 +393,33 @@ function App() {
   useEffect(() => {
     if (accessToken) fetchCurrentUser().catch(() => undefined);
   }, [accessToken]);
+
+  // The catalog decides whether the topbar shows a selector or the static
+  // offline pill. A failed request must not block chat; fall back to offline.
+  useEffect(() => {
+    if (!accessToken) return undefined;
+    let cancelled = false;
+    Promise.resolve()
+      .then(() => getChatModels())
+      .then((data) => {
+        if (!cancelled) setModelCatalog(normalizeModelCatalog(data));
+      })
+      .catch(() => {
+        if (!cancelled) setModelCatalog({ default_provider: null, offline_mode: true, models: [] });
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [accessToken]);
+
+  useEffect(() => {
+    if (!sidebarDrawerOpen) return undefined;
+    const handleKeyDown = (event) => {
+      if (event.key === 'Escape') setSidebarDrawerOpen(false);
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [sidebarDrawerOpen]);
 
   useEffect(() => {
     if (!accessToken) return undefined;
@@ -323,9 +513,31 @@ function App() {
 
   const refreshConversations = useCallback(async () => {
     const requestedPages = conversationPagesRef.current;
-    const page = await loadConversationPages(requestedPages);
+    const page = await loadConversationPages(requestedPages, {
+      query: conversationQueryRef.current,
+    });
     if (requestedPages === conversationPagesRef.current) applyConversations(page);
   }, [applyConversations]);
+
+  const searchConversations = useCallback(
+    async (query) => {
+      const nextQuery = typeof query === 'string' ? query : '';
+      setConversationQuery(nextQuery);
+      conversationQueryRef.current = nextQuery;
+      setConversationPages(1);
+      const seq = searchSeqRef.current + 1;
+      searchSeqRef.current = seq;
+      try {
+        const page = await loadConversationPages(1, { query: nextQuery });
+        if (searchSeqRef.current === seq) applyConversations(page);
+      } catch (searchError) {
+        if (searchSeqRef.current === seq && getAccessToken()) {
+          setError({ message: apiErrorMessage(searchError) });
+        }
+      }
+    },
+    [applyConversations]
+  );
 
   const send = async (rawText) => {
     const question = rawText.trim();
@@ -358,27 +570,34 @@ function App() {
         message: question,
         conversationId: activeConversationId,
         documentId: activeDocumentId,
+        provider: selectedProvider,
         signal: controller.signal,
         onEvent: (event, data) => {
           if (!data) return;
           if (event === 'start') {
             setActiveConversationId(data.conversation_id);
+            if (data.provider_model) {
+              patchMessage(assistantKey, { provider_model: data.provider_model });
+            }
           } else if (event === 'sources') {
             patchMessage(assistantKey, { sources: data.sources || [] });
           } else if (event === 'token') {
             appendToken(assistantKey, data.text || '');
-          } else           if (event === 'error') {
+          } else if (event === 'error') {
             patchMessage(assistantKey, {
               status: 'error',
               error: data.message || '回答生成失败。',
             });
           } else if (event === 'close') {
             const complete = data.finish_reason === 'complete';
-            patchMessage(assistantKey, {
+            const closePatch = {
               status: complete ? 'done' : 'error',
               error: complete ? undefined : '回答未能完成。',
               messageId: data.message_id,
-            });
+            };
+            // Leave the start frame's signature in place when close omits it.
+            if (data.provider_model) closePatch.provider_model = data.provider_model;
+            patchMessage(assistantKey, closePatch);
           }
         },
       });
@@ -427,17 +646,25 @@ function App() {
     setMessages([]);
     setActiveConversationId(null);
     setError(null);
+    setPendingQuote(null);
+    setCitationTarget(null);
     setView('chat');
     pushLocation(buildChatUrl({ documentId: activeDocumentId }));
   };
 
   const selectDocument = (documentId) => {
     if (streaming) return;
-    // A conversation cannot switch documents (409), so picking a document
-    // starts a fresh thread instead of reusing the previous one (KF-011).
+    // A stored conversation cannot switch documents (409), so picking a
+    // document starts a fresh blank thread instead of reusing the old one
+    // (KF-011 / T4 immutable scope).
     setActiveDocumentId(documentId);
     setActiveConversationId(null);
+    setReaderDocumentId(documentId);
+    setReaderOpen(Boolean(documentId));
+    setCitationTarget(null);
     setMessages([]);
+    setPendingQuote(null);
+    setSidebarDrawerOpen(false);
     setError(null);
     setView('chat');
   };
@@ -662,13 +889,63 @@ function App() {
     const nextPages = conversationPages + 1;
     setLoadingMore('conversations');
     try {
-      applyConversations(await loadConversationPages(nextPages));
+      applyConversations(
+        await loadConversationPages(nextPages, { query: conversationQueryRef.current })
+      );
       setConversationPages(nextPages);
     } catch (loadError) {
       if (getAccessToken()) setError({ message: apiErrorMessage(loadError) });
     } finally {
       setLoadingMore(null);
     }
+  };
+
+  const openReader = () => {
+    const documentId = readerDocumentId || activeDocumentId;
+    if (!documentId) return;
+    setReaderDocumentId(documentId);
+    setReaderOpen(true);
+    setSidebarDrawerOpen(false);
+  };
+
+  const closeReader = () => {
+    setReaderOpen(false);
+    setSidebarDrawerOpen(false);
+  };
+
+  const handleCitationClick = useCallback(
+    (source, index) => {
+      const documentId = source.document_id || activeDocumentId || readerDocumentId;
+      if (!documentId) return;
+      // Expand only the reader's document scope; the thread stays on its own.
+      setReaderDocumentId(documentId);
+      setReaderOpen(true);
+      setSidebarDrawerOpen(false);
+      setCitationTarget({
+        documentId,
+        page: typeof source.page === 'number' ? source.page : null,
+        snippet: source.text_snippet || '',
+        chunkIndex: source.chunk_index === undefined ? null : source.chunk_index,
+        filename: source.document_name || '',
+        citationIndex: index,
+        seq: Date.now(),
+      });
+    },
+    [activeDocumentId, readerDocumentId]
+  );
+
+  const handleSend = () => {
+    if (streaming) return;
+    if (pendingQuote) {
+      const typed = input.trim();
+      const instruction = [pendingQuote.instruction, typed].filter(Boolean).join('\n\n');
+      const question = buildQuoteMessage({ ...pendingQuote, instruction });
+      setPendingQuote(null);
+      setInput('');
+      send(question);
+      return;
+    }
+    send(input);
   };
 
   const handleAuthenticated = useCallback((nextSession) => {
@@ -717,6 +994,155 @@ function App() {
     activeDocument && activeDocument.status === 'processing'
   );
 
+  // Resolve the reader's own document; a citation may point at a document that
+  // is not the conversation's active one, and that must not change the thread.
+  const readerDocument =
+    documents.find((document) => document.id === readerDocumentId) ||
+    (readerDocumentId && citationTarget && citationTarget.documentId === readerDocumentId
+      ? {
+          id: readerDocumentId,
+          filename: citationTarget.filename || '文档',
+          status: 'ready',
+          file_type: '',
+          page_count: 0,
+        }
+      : null);
+
+  const readerReady = Boolean(readerDocument && readerDocument.status === 'ready');
+  const quoteSelection = (instruction) => ({ text, page, document }) => {
+    const filename =
+      (document && document.filename) || (readerDocument && readerDocument.filename) || '未知文档';
+    if (!streaming && readerReady) {
+      // One click sends the standard quote message; no composer round-trip.
+      send(buildQuoteMessage({ filename, page, text, instruction }));
+      return;
+    }
+    // Streaming stays uninterrupted: park the quote above the composer.
+    setPendingQuote({ text, page, filename, instruction });
+  };
+
+  const selectionActions = [
+    { key: 'explain', label: '解释', onSelect: quoteSelection(QUOTE_INSTRUCTIONS.explain) },
+    { key: 'summarize', label: '总结', onSelect: quoteSelection(QUOTE_INSTRUCTIONS.summarize) },
+    { key: 'rewrite', label: '改写', onSelect: quoteSelection(QUOTE_INSTRUCTIONS.rewrite) },
+    {
+      key: 'ask',
+      label: '引用追问',
+      onSelect: ({ text, page, document }) => {
+        const filename =
+          (document && document.filename) ||
+          (readerDocument && readerDocument.filename) ||
+          '未知文档';
+        setPendingQuote({ text, page, filename, instruction: '' });
+      },
+    },
+  ];
+
+  const sidebarNode = (
+    <Sidebar
+      embedded
+      session={session}
+      view={view}
+      documents={documents}
+      conversations={conversations}
+      activeDocumentId={activeDocumentId}
+      activeConversationId={activeConversationId}
+      uploading={uploading}
+      busyDocumentId={busyDocumentId}
+      busy={busy}
+      hasMoreDocuments={documents.length < documentTotal && documentPages < MAX_LOADED_PAGES}
+      hasMoreConversations={
+        conversations.length < conversationTotal && conversationPages < MAX_LOADED_PAGES
+      }
+      loadingMore={loadingMore}
+      searchQuery={conversationQuery}
+      onSearchChange={searchConversations}
+      fileInputRef={uploadInputRef}
+      onNavigate={navigate}
+      onNewChat={() => {
+        setSidebarDrawerOpen(false);
+        startNewChat();
+      }}
+      onUpload={handleUpload}
+      onSelectDocument={(documentId) => {
+        setSidebarDrawerOpen(false);
+        selectDocument(documentId);
+      }}
+      onDeleteDocument={handleDeleteDocument}
+      onReindexDocument={handleReindexDocument}
+      onLoadMoreDocuments={loadMoreDocuments}
+      onSelectConversation={(conversationId) => {
+        setSidebarDrawerOpen(false);
+        openConversation(conversationId, { push: true });
+      }}
+      onRenameConversation={handleRenameConversation}
+      onDeleteConversation={handleDeleteConversation}
+      onLoadMoreConversations={loadMoreConversations}
+      onSignOut={handleSignOut}
+    />
+  );
+
+  const topbar = (
+    <ChatTopbar
+      readerOpen={readerOpen}
+      canOpenReader={Boolean(readerDocumentId || activeDocumentId)}
+      onOpenReader={openReader}
+      onOpenHistory={() => setSidebarDrawerOpen(true)}
+      onNewChat={() => {
+        setSidebarDrawerOpen(false);
+        startNewChat();
+      }}
+      documents={documents}
+      activeDocumentId={activeDocumentId}
+      onSelectDocument={selectDocument}
+      modelCatalog={modelCatalog}
+      selectedProvider={selectedProvider}
+      onSelectProvider={setManualProvider}
+      busy={busy}
+    />
+  );
+
+  const threadBody = (
+    <div className={`chat-thread${readerOpen ? ' is-split' : ''}`}>
+      {error ? (
+        <div className="banner banner-error" role="alert">
+          <span>{error.message}</span>
+          <button
+            type="button"
+            className="icon-button"
+            aria-label="关闭错误提示"
+            onClick={() => setError(null)}
+          >
+            ×
+          </button>
+        </div>
+      ) : null}
+
+      <MessageList
+        messages={messages}
+        onRetry={retry}
+        onUploadClick={() => uploadInputRef.current && uploadInputRef.current.click()}
+        onCitationClick={handleCitationClick}
+        loading={loadingConversation}
+        endRef={endRef}
+      />
+
+      <Composer
+        value={input}
+        onChange={setInput}
+        onSend={handleSend}
+        onCancel={cancel}
+        streaming={streaming}
+        disabled={loadingConversation || activeDocumentIndexing}
+        pendingQuote={pendingQuote}
+        onClearQuote={() => setPendingQuote(null)}
+        placeholder={
+          activeDocumentIndexing ? '正在索引该文档，请稍候…' : '输入消息，询问文档内容…'
+        }
+      />
+    </div>
+  );
+
   return (
     <ErrorBoundary>
       <WorkspaceShell
@@ -749,82 +1175,59 @@ function App() {
           ) : view === 'summary' ? (
             <SummaryPlaceholder onNavigate={navigate} />
           ) : (
-            <div className="chat-view">
-              <Sidebar
-                embedded
-                session={session}
-                view={view}
-                documents={documents}
-                conversations={conversations}
-                activeDocumentId={activeDocumentId}
-                activeConversationId={activeConversationId}
-                uploading={uploading}
-                busyDocumentId={busyDocumentId}
-                busy={busy}
-                hasMoreDocuments={
-                  documents.length < documentTotal && documentPages < MAX_LOADED_PAGES
-                }
-                hasMoreConversations={
-                  conversations.length < conversationTotal &&
-                  conversationPages < MAX_LOADED_PAGES
-                }
-                loadingMore={loadingMore}
-                fileInputRef={uploadInputRef}
-                onNavigate={navigate}
-                onNewChat={startNewChat}
-                onUpload={handleUpload}
-                onSelectDocument={selectDocument}
-                onDeleteDocument={handleDeleteDocument}
-                onReindexDocument={handleReindexDocument}
-                onLoadMoreDocuments={loadMoreDocuments}
-                onSelectConversation={(conversationId) =>
-                  openConversation(conversationId, { push: true })
-                }
-                onRenameConversation={handleRenameConversation}
-                onDeleteConversation={handleDeleteConversation}
-                onLoadMoreConversations={loadMoreConversations}
-                onSignOut={handleSignOut}
-              />
+            <div className={`chat-view${readerOpen ? ' is-reader-open' : ''}`}>
+              {readerOpen ? (
+                <div className="chat-split">
+                  <div className="chat-reader-pane">
+                    <DocumentReader
+                      document={readerDocument}
+                      citationTarget={citationTarget}
+                      selectionActions={selectionActions}
+                      onClose={closeReader}
+                      onReindex={handleReindexDocument}
+                    />
+                  </div>
+                  <div className="main-container chat-column">
+                    {topbar}
+                    {threadBody}
+                  </div>
+                </div>
+              ) : (
+                <>
+                  {sidebarNode}
+                  <div className="main-container chat-column">
+                    {topbar}
+                    {threadBody}
+                  </div>
+                </>
+              )}
 
-              <div className="main-container">
-                {error ? (
-                  <div className="banner banner-error" role="alert">
-                    <span>{error.message}</span>
+              {readerOpen && sidebarDrawerOpen ? (
+                <div className="sidebar-drawer-layer">
+                  <button
+                    type="button"
+                    className="sidebar-drawer-backdrop"
+                    aria-label="关闭历史对话遮罩"
+                    onClick={() => setSidebarDrawerOpen(false)}
+                  />
+                  <div
+                    className="sidebar-drawer"
+                    role="dialog"
+                    aria-modal="true"
+                    aria-label="历史对话"
+                  >
                     <button
                       type="button"
-                      className="icon-button"
-                      aria-label="关闭错误提示"
-                      onClick={() => setError(null)}
+                      className="sidebar-drawer-close"
+                      aria-label="关闭历史对话"
+                      onClick={() => setSidebarDrawerOpen(false)}
                     >
                       ×
                     </button>
+                    {sidebarNode}
                   </div>
-                ) : null}
-
-                <MessageList
-                  messages={messages}
-                  onRetry={retry}
-                  onUploadClick={() =>
-                    uploadInputRef.current && uploadInputRef.current.click()
-                  }
-                  loading={loadingConversation}
-                  endRef={endRef}
-                />
-
-                <Composer
-                  value={input}
-                  onChange={setInput}
-                  onSend={() => send(input)}
-                  onCancel={cancel}
-                  streaming={streaming}
-                  disabled={loadingConversation || activeDocumentIndexing}
-                  placeholder={
-                    activeDocumentIndexing
-                      ? '正在索引该文档，请稍候…'
-                      : '输入消息，询问文档内容…'
-                  }
-                />
-              </div>
+                </div>
+              ) : null}
             </div>
           )}
         </div>

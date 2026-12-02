@@ -64,6 +64,8 @@ class ChatRequest(BaseModel):
     message: str = Field(min_length=1)
     conversation_id: str | None = None
     document_id: str | None = None
+    # Explicit model choice. ``None`` keeps the configured fallback chain.
+    provider: LlmProviderName | None = None
 
 
 class SourceChunk(BaseModel):
@@ -92,7 +94,25 @@ class ChatMessageResponse(BaseModel):
     role: Literal["user", "assistant"]
     content: str
     sources: list[SourceChunk] = Field(default_factory=list)
+    provider_model: str | None = None
     created_at: datetime
+
+
+class ModelCatalogItem(BaseModel):
+    """One selectable generation model. Never carries credentials."""
+
+    provider: LlmProviderName
+    model_name: str
+    label: str
+    available: bool
+
+
+class ModelCatalogResponse(BaseModel):
+    """The models this deployment can currently generate with."""
+
+    default_provider: LlmProviderName | None = None
+    offline_mode: bool = True
+    models: list[ModelCatalogItem] = Field(default_factory=list)
 
 
 class ConversationSummary(BaseModel):
@@ -103,6 +123,7 @@ class ConversationSummary(BaseModel):
     document_name: str | None = None
     title: str
     message_count: int = 0
+    matched_snippet: str | None = None
     created_at: datetime
     updated_at: datetime
 

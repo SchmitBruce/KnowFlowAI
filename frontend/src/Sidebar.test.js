@@ -1,7 +1,7 @@
 import React from 'react';
 import { fireEvent, render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import Sidebar from './Sidebar';
+import Sidebar, { groupConversationsByDay } from './Sidebar';
 
 const session = { user: { id: 'u1', email: 'ada@example.com' } };
 
@@ -187,5 +187,62 @@ describe('Sidebar pagination', () => {
     setup();
 
     expect(screen.getByText('No extractable text')).toBeInTheDocument();
+  });
+});
+
+describe('Sidebar conversation search', () => {
+  it('groups conversations by local calendar day', () => {
+    const now = new Date(2026, 11, 2, 12, 0, 0);
+    const groups = groupConversationsByDay(
+      [
+        { id: 'today', updated_at: new Date(2026, 11, 2, 9, 0, 0).toISOString() },
+        { id: 'yesterday', updated_at: new Date(2026, 11, 1, 23, 30, 0).toISOString() },
+        { id: 'earlier', updated_at: new Date(2026, 10, 20, 8, 0, 0).toISOString() },
+        { id: 'unknown', updated_at: null },
+      ],
+      now
+    );
+
+    expect(groups.map((group) => group.label)).toEqual(['今天', '昨天', '更早']);
+    expect(groups[0].items.map((item) => item.id)).toEqual(['today']);
+    expect(groups[1].items.map((item) => item.id)).toEqual(['yesterday']);
+    expect(groups[2].items.map((item) => item.id)).toEqual(['earlier', 'unknown']);
+  });
+
+  it('renders day headings and the matched snippet returned by search', () => {
+    setup({
+      conversations: [
+        {
+          id: 'conv-today',
+          title: 'Retention policy',
+          message_count: 2,
+          updated_at: new Date().toISOString(),
+          matched_snippet: '...records are retained for seven years...',
+        },
+      ],
+    });
+
+    expect(screen.getByRole('heading', { name: '今天' })).toBeInTheDocument();
+    expect(
+      screen.getByText('...records are retained for seven years...')
+    ).toBeInTheDocument();
+  });
+
+  it('debounces the search box and reports the query to the parent', async () => {
+    jest.useFakeTimers();
+    const onSearchChange = jest.fn();
+    try {
+      setup({ searchQuery: '', onSearchChange });
+
+      fireEvent.change(screen.getByRole('searchbox', { name: '搜索会话' }), {
+        target: { value: 'retention' },
+      });
+      expect(onSearchChange).not.toHaveBeenCalled();
+
+      jest.advanceTimersByTime(250);
+      expect(onSearchChange).toHaveBeenCalledWith('retention');
+    } finally {
+      jest.useRealTimers();
+    }
   });
 });

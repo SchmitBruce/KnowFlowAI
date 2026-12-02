@@ -22,25 +22,42 @@ function UserAvatar() {
   );
 }
 
-function SourceChips({ sources }) {
+function SourceChips({ sources, onCitationClick }) {
   if (!sources || sources.length === 0) return null;
   return (
     <div className="message-sources">
-      {sources.map((source, index) => (
-        <details
-          className="source-chip"
-          key={`${source.document_id || 'legacy'}-${source.chunk_index ?? 'x'}-${index}`}
-        >
-          <summary>
+      {sources.map((source, index) => {
+        const key = `${source.document_id || 'legacy'}-${source.chunk_index ?? 'x'}-${index}`;
+        const summary = (
+          <>
             <span className="source-index">[{index + 1}]</span>
             <span className="source-name">{source.document_name || '未知文档'}</span>
             {typeof source.page === 'number' ? (
               <span className="source-page">第 {source.page} 页</span>
             ) : null}
-          </summary>
-          {source.text_snippet ? <p className="source-snippet">{source.text_snippet}</p> : null}
-        </details>
-      ))}
+          </>
+        );
+
+        if (onCitationClick) {
+          return (
+            <button
+              type="button"
+              className="source-chip source-chip-action"
+              key={key}
+              onClick={() => onCitationClick(source, index + 1)}
+            >
+              {summary}
+            </button>
+          );
+        }
+
+        return (
+          <details className="source-chip" key={key}>
+            <summary>{summary}</summary>
+            {source.text_snippet ? <p className="source-snippet">{source.text_snippet}</p> : null}
+          </details>
+        );
+      })}
     </div>
   );
 }
@@ -84,7 +101,7 @@ function LoadingConversation() {
   );
 }
 
-function MessageList({ messages, onRetry, onUploadClick, endRef, loading }) {
+function MessageList({ messages, onRetry, onUploadClick, onCitationClick, endRef, loading }) {
   if (messages.length === 0) {
     return loading ? <LoadingConversation /> : <Welcome onUploadClick={onUploadClick} />;
   }
@@ -103,7 +120,9 @@ function MessageList({ messages, onRetry, onUploadClick, endRef, loading }) {
               <>
                 {message.content ? (
                   <div aria-live={message.status === 'streaming' ? 'polite' : undefined}>
-                    <Markdown>{message.content}</Markdown>
+                    <Markdown sources={message.sources} onCitationClick={onCitationClick}>
+                      {message.content}
+                    </Markdown>
                   </div>
                 ) : message.status === 'streaming' ? (
                   <div className="typing-indicator" aria-label="正在生成回答">
@@ -140,7 +159,13 @@ function MessageList({ messages, onRetry, onUploadClick, endRef, loading }) {
                   </div>
                 ) : null}
 
-                <SourceChips sources={message.sources} />
+                {message.provider_model ? (
+                  <span className="provider-badge" title={`由 ${message.provider_model} 生成`}>
+                    {message.provider_model}
+                  </span>
+                ) : null}
+
+                <SourceChips sources={message.sources} onCitationClick={onCitationClick} />
               </>
             )}
           </div>

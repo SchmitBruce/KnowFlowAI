@@ -40,10 +40,14 @@ class FakeRagService:
         document_id: str | None,
         *,
         owner_id: str,
+        provider: str | None = None,
+        result: object | None = None,
     ) -> tuple[str, list[SourceChunk]]:
         self.histories.append(history)
         self.document_ids.append(document_id)
         self.owner_ids.append(owner_id)
+        if result is not None:
+            result.provider_model = "offline"  # type: ignore[attr-defined]
         try:
             asyncio.get_running_loop()
         except RuntimeError:

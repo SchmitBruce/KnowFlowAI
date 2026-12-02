@@ -224,6 +224,9 @@ class ChatMessage(Base):
     role: Mapped[ChatRole] = mapped_column(String(16), nullable=False)
     content: Mapped[str] = mapped_column(Text, nullable=False)
     sources_json: Mapped[str] = mapped_column(Text, default="[]", nullable=False)
+    # Which model produced this reply: "{provider}/{model_name}" or "offline".
+    # NULL for user messages and rows written before T4.
+    provider_model: Mapped[str | None] = mapped_column(String(64), nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=utc_now, nullable=False
     )
