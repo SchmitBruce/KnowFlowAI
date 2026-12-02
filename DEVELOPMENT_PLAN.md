@@ -99,6 +99,7 @@ ADR 编号沿用 `ARCHITECTURE.md` 9 的预留顺序，新增决策往后追加�
 | 文档注册表 | Done | S2 完成：SQLAlchemy 文档表、分页 list/get/delete/reindex、状态机与级联删除，2026-11-22 后端门禁全绿 |
 | 会话持久化 | Done | S3 完成：会话/消息落库、标题生成、最近历史、重启恢复与级联删除，2026-11-22 后端测试通过 |
 | 跨 Agent 知识库 | Done | P4-06 文档层完成：六份 `docs/*.md`、`CODEBUDDY.md`、`AGENTS.md` 和根目录状态文档；S4 实现仍未验收 |
+| Workspace v2 全站五大模块升级（T1–T7 / #8, #10–#15） | Done | 2026-12-02：Hallmark 壳体与设置（T1）、知识库元数据与原件流（T2）、共享 `DocumentReader`（T3）、AI 对话三栏与切模型（T4）、流式文档总结（T5）、多题型测验与看板（T6）、首页枢纽聚合（T7）全部入库；295 backend passed（88.35%）/ 17 suites 187 frontend passed / build 通过（Playwright E2E 待复跑） |
 
 ## 3. 阶段路线图
 

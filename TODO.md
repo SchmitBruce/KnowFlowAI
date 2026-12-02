@@ -1,6 +1,6 @@
 # TODO
 
-> 最后更新: 2026-11-25 | 当前阶段: Phase 1 完成（S1–S5），进入 S6/S7 与 CI 收尾 | 完整计划见 [DEVELOPMENT_PLAN.md](DEVELOPMENT_PLAN.md) | 能力盘点见 [docs/backlog.md](docs/backlog.md)
+> 最后更新: 2026-12-02 | 当前阶段: Workspace v2 五大模块升级（T1–T7）已全部完成，进入 Playwright E2E 复跑与 S6/S7 专项 | 完整计划见 [DEVELOPMENT_PLAN.md](DEVELOPMENT_PLAN.md) | 能力盘点见 [docs/backlog.md](docs/backlog.md)
 
 本文档只维护“现在可以执行的任务”。已完成事项和验证结果见 `CHANGELOG.md`，验收标准与切片顺序见开发计划 19 节。
 
@@ -26,6 +26,8 @@ S1/S2/S3/S4/S5 全部完成；2026-11-24 完成 P2-04、P2-06、KF-002、KF-004 
 - [x] S5 / P1-05 / KF-006：ADR-005 已接受；解析与索引移入 `IndexQueue`，上传/重建返回 202，进度复用 `GET /api/documents/{id}`；启动时回收中断任务；6 个队列用例 + 前端轮询 2 例。
 - [ ] S6 / P1-07：按 ADR-001 落地 cosine 显式配置、`embedding_model` 与 `embedding_dim` 记录、跨模型查询拒绝。
 - [ ] S7 / P2-01：建立 golden set，把 recall@5 与 MRR 基线写入 `docs/evaluation/`（KF-021）。
+- [x] Workspace v2 全站五大模块升级（T1–T7 / #8, #10–#15）：2026-12-02 全部完成并关闭对应 Issue（295 backend passed / 88.35%，17 suites 187 frontend passed，build 通过）。
+- [ ] Playwright E2E 复跑与补齐：针对 T1–T7 新落地的五大模块（首页枢纽、知识库筛选下载、PDF 阅读器划词提问、文档总结保存导出、学习测验复盘与个人中心改密）执行浏览器端到端回归验收。
 
 ## 当前阻塞（挂起，不阻塞主线）
 

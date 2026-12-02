@@ -6,6 +6,14 @@
 
 ### Added
 
+- 2026-12-02: [Issue #1 / Spec] 新增统一实现规格 `docs/specs/workspace-v2-spec.md`，合龙 6 张已结案决策单（#2–#7）并拆分为 T1–T7 七张 Vertical Slice 票据（#8、#10–#15）。
+- 2026-12-02: [Issue #8 / T1] 完成视觉壳体、全站原生路由与个人中心设置基座（`506fdb3`）：后端 `users` 幂等补列 `token_version`/`preferred_llm_provider`、JWT `ver` 即时吊销、`GET /api/auth/me`、`PATCH /api/auth/preferences`、`POST /api/auth/password`；前端镜像 `tokens.css`、落地 Hallmark `Dose` 暖纸画布与可折叠深松墨侧舱、五模块原生 History 路由、四态基础组件、`AuthPanel` 汉化与不卸载工作台的个人中心设置模态框。
+- 2026-12-02: [Issue #10 / T2] 完成知识库分类标签管理、组合筛选与原文件字节流（`bb46451`）：`documents` 幂等补列分类/标签/总结字段，新增 `PATCH /api/documents/{id}`、`POST /api/documents/categories/rename`、`GET /api/documents/{id}/file`（Range 内联 + `?download=1` 附件），升级多维 AND 筛选与 URL 双向同步，重建索引保留已存总结。
+- 2026-12-02: [Issue #11 / T3] 完成共享 `DocumentReader` 深模块（`481355d`）：接入 `react-pdf@8.0.2` 异步分包与本地 `.js` Worker，升级 `GET /api/documents/{id}/preview?mode=reader` 无截断全页与 `has_page_numbers`，落地三格式统一顶栏、两级零 XSS 引用高亮、已删源文档快照兜底及深松墨划词浮层与 `selectionActions` 插槽。
+- 2026-12-02: [Issue #12 / T4] 完成 AI 对话三栏阅读器协同、四动作划词提问与按轮次模型切换（`6c60243`）：新增 `GET /api/chat/models`、`chat_messages.provider_model` 署名、显式模型不串台、会话作用域不可变、服务端联合搜索与自然日分组、行内 `[n]` 角标联动阅读器及四动作划词提问。
+- 2026-12-02: [Issue #13 / T5] 完成 AI 文档总结流式工作台（`df2623a`）：新增 `POST /api/documents/{id}/summary/stream`（零写库、`>40` 分块抽样、离线抽取兜底）、`PUT`/`DELETE /api/documents/{id}/summary`，前端落地 `55:45` 对照总结、划词添加核心洞察、四路脏草稿拦截与纯前端 Markdown 导出。
+- 2026-12-02: [Issue #14 / T6] 完成学习测验多题型闭环与看板（`a7460e9`）：新建 `quizzes`/`quiz_attempts` 一对多持久化（删文档 `ON DELETE SET NULL` 保留档案）、三路来源（含新上传两阶段自动接续）、多题型判分（多选漏选 `0.5`）与闭卷防泄题、限时状态机与刷新恢复、四格真实看板、复盘按需展开 `55:45` 阅读器与双模 Markdown 导出。
+- 2026-12-02: [Issue #15 / T7] 完成首页枢纽聚合联动（`1120926`）：新增 `GET /api/workspace/overview`，落地首页双栏枢纽、自绘 SVG `Knowledge Health` 圆环（处理中 2s 按需轮询）、最近 5 份文档状态门禁直达、错题巩固（重考满分毕业）与内存一次性交接槽提问；最终门禁 295 backend passed（覆盖率 88.35%）/ 17 suites 187 frontend passed / 生产构建通过。
 - 2026-11-08: 初始化根目录项目治理文档：`PROJECT_OVERVIEW.md`、`ARCHITECTURE.md`、`DEVELOPMENT_PLAN.md`、`CHANGELOG.md`、`TODO.md`、`AGENTS.md`。
 - 2026-11-09: [P0-01] 将后端、前端、截图、部署文件和启动脚本迁入当前仓库。
 - 2026-11-09: [P0-02] 新增 MIT LICENSE、`.gitignore`、PR 模板、Docker ignore 和本地质量检查脚本。
