@@ -84,6 +84,20 @@ export async function updateDocumentMetadata(documentId, { category, tags } = {}
   return response.data;
 }
 
+export async function saveDocumentSummary(documentId, { fullSummary, keyInsights } = {}) {
+  // Saving overwrites the stored draft; generation itself never writes (T5).
+  const response = await api.put(apiUrl(`/api/documents/${documentId}/summary`), {
+    full_summary: fullSummary,
+    key_insights: keyInsights,
+  });
+  return response.data;
+}
+
+export async function deleteDocumentSummary(documentId) {
+  const response = await api.delete(apiUrl(`/api/documents/${documentId}/summary`));
+  return response.data;
+}
+
 export async function renameDocumentCategory(oldName, newName) {
   const response = await api.post(apiUrl('/api/documents/categories/rename'), {
     old_name: oldName,

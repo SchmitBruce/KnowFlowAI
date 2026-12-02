@@ -177,6 +177,62 @@ class KeyInsightItem(BaseModel):
     page: int | None = None
 
 
+class SummaryCoverage(BaseModel):
+    """How much of the document a streamed summary actually covers.
+
+    ``complete`` is ``True`` only when every stored chunk reached the model;
+    documents above ``full_document_chunk_limit`` are sampled and therefore
+    report an incomplete analysis.
+    """
+
+    included_chunks: int = 0
+    total_chunks: int = 0
+    complete: bool = False
+    total_pages: int | None = None
+
+
+class DocumentSummaryStreamRequest(BaseModel):
+    """Optional model choice for a summary stream; ``None`` uses the default."""
+
+    provider: LlmProviderName | None = None
+
+
+class DocumentSummarySaveRequest(BaseModel):
+    """Validated payload for saving a generated summary."""
+
+    full_summary: str
+    key_insights: list[KeyInsightItem] = Field(default_factory=list)
+
+    @field_validator("full_summary")
+    @classmethod
+    def normalize_full_summary(cls, value: str) -> str:
+        stripped = value.strip()
+        if not stripped:
+            raise ValueError("总结内容不能为空。")
+        if len(stripped) > 20_000:
+            raise ValueError("总结内容不能超过 20000 个字符。")
+        return stripped
+
+    @field_validator("key_insights")
+    @classmethod
+    def normalize_key_insights(
+        cls, items: list[KeyInsightItem]
+    ) -> list[KeyInsightItem]:
+        if len(items) > 15:
+            raise ValueError("核心洞察最多 15 条。")
+        normalized: list[KeyInsightItem] = []
+        for item in items:
+            text = item.text.strip()
+            if not text:
+                raise ValueError("核心洞察内容不能为空。")
+            if len(text) > 500:
+                raise ValueError("单条核心洞察不能超过 500 个字符。")
+            if item.page is not None and item.page < 1:
+                raise ValueError("页码必须为正整数。")
+            normalized.append(KeyInsightItem(text=text, page=item.page))
+        return normalized
+
+
 class CategoryCount(BaseModel):
     name: str
     count: int

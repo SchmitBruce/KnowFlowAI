@@ -18,6 +18,7 @@ from sqlalchemy import and_, func, or_, select, update
 from sqlalchemy.orm import Session
 
 from app.db.models import Document, parse_tags_json, utc_now
+from app.models.schemas import KeyInsightItem
 from app.parsers.base import DocumentParseError
 from app.services.document_processor import get_document_processor
 
@@ -321,6 +322,62 @@ class DocumentService:
             document.tags_json = json.dumps(normalize_tags(tags), ensure_ascii=False)
         if write_category or write_tags:
             document.updated_at = utc_now()
+        self.session.commit()
+        self.session.refresh(document)
+        return document
+
+    def save_summary(
+        self,
+        owner_id: str,
+        document_id: str,
+        *,
+        full_summary: str,
+        key_insights: Iterable[KeyInsightItem | dict[str, Any]],
+    ) -> Document:
+        """Persist a generated summary and its insights for one document.
+
+        Page references are checked against the registered page count so a
+        stale or fabricated page cannot be saved; documents without pagination
+        (``page_count == 0``) accept ``None`` pages. Insights may arrive as
+        validated models or plain ``{"text", "page"}`` dicts.
+        """
+        document = self.get_document(document_id, owner_id=owner_id)
+        insights: list[dict[str, Any]] = []
+        for item in key_insights:
+            if isinstance(item, dict):
+                text = str(item.get("text") or "").strip()
+                page = item.get("page")
+            else:
+                text = item.text.strip()
+                page = item.page
+            normalized_page = (
+                page if isinstance(page, int) and not isinstance(page, bool) else None
+            )
+            if page is not None and normalized_page is None:
+                raise ValueError("页码必须为正整数。")
+            if (
+                normalized_page is not None
+                and document.page_count > 0
+                and not (1 <= normalized_page <= document.page_count)
+            ):
+                raise ValueError(f"页码必须在 1 到 {document.page_count} 之间。")
+            insights.append({"text": text, "page": normalized_page})
+
+        document.full_summary = full_summary
+        document.key_insights_json = json.dumps(insights, ensure_ascii=False)
+        document.summary_updated_at = utc_now()
+        document.updated_at = utc_now()
+        self.session.commit()
+        self.session.refresh(document)
+        return document
+
+    def delete_summary(self, owner_id: str, document_id: str) -> Document:
+        """Clear the saved summary while keeping the document and its chunks."""
+        document = self.get_document(document_id, owner_id=owner_id)
+        document.full_summary = None
+        document.key_insights_json = None
+        document.summary_updated_at = None
+        document.updated_at = utc_now()
         self.session.commit()
         self.session.refresh(document)
         return document

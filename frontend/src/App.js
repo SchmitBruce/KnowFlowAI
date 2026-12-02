@@ -6,6 +6,7 @@ import KnowledgeView from './KnowledgeView';
 import MessageList from './MessageList';
 import QuizView from './QuizView';
 import Sidebar from './Sidebar';
+import SummaryView from './SummaryView';
 import AccountSettingsModal from './components/AccountSettingsModal';
 import DocumentReader from './components/DocumentReader';
 import WorkspaceShell from './components/WorkspaceShell';
@@ -71,26 +72,6 @@ function HomePlaceholder({ onNavigate }) {
           </button>
           <button type="button" className="ghost-button" onClick={() => onNavigate('chat')}>
             开始 AI 对话
-          </button>
-        </div>
-      </section>
-    </div>
-  );
-}
-
-function SummaryPlaceholder({ onNavigate }) {
-  return (
-    <div className="page-container module-page">
-      <section className="module-placeholder" aria-labelledby="summary-preview-heading">
-        <p className="placeholder-kicker">文档总结</p>
-        <h1 id="summary-preview-heading">全文总结与核心洞察</h1>
-        <p>
-          文档总结工作台（T5）将提供分段流式生成、核心洞察编辑与 Markdown 导出。
-          当前请先在知识库准备一份已就绪的文档。
-        </p>
-        <div className="placeholder-actions">
-          <button type="button" className="primary-button" onClick={() => onNavigate('knowledge')}>
-            前往知识库
           </button>
         </div>
       </section>
@@ -263,6 +244,8 @@ function App() {
   const [conversationQuery, setConversationQuery] = useState('');
   const [modelCatalog, setModelCatalog] = useState(null);
   const [manualProvider, setManualProvider] = useState(null);
+  // T5：总结草稿尚未保存时，左侧模块切换必须先确认。
+  const [summaryDirty, setSummaryDirty] = useState(false);
 
   const abortRef = useRef(null);
   const endRef = useRef(null);
@@ -362,6 +345,7 @@ function App() {
         setConversationQuery('');
         setModelCatalog(null);
         setManualProvider(null);
+        setSummaryDirty(false);
         setView('home');
         if (reason === 'expired') {
           // 保留地址栏的深链，登录成功后据此跳回；不把登录页写进历史。
@@ -732,6 +716,15 @@ function App() {
   const navigate = useCallback(
     (nextView) => {
       if (nextView === view) return;
+      // 文档总结的脏草稿必须拦在模块切换之前；其他视图没有这份状态。
+      if (view === 'summary' && summaryDirty) {
+        if (
+          !window.confirm('当前总结草稿尚未保存，切换模块将丢失草稿，是否继续？')
+        ) {
+          return;
+        }
+        setSummaryDirty(false);
+      }
       setView(nextView);
       setError(null);
       setRouteNotice('');
@@ -742,8 +735,13 @@ function App() {
         })
       );
     },
-    [view, activeDocumentId, activeConversationId]
+    [view, activeDocumentId, activeConversationId, summaryDirty]
   );
+
+  const handleSummaryDocumentChange = useCallback((documentId) => {
+    setActiveDocumentId(documentId);
+    replaceLocation(buildViewUrl('summary', { documentId }));
+  }, []);
 
   const handleUpload = async (file) => {
     if (!file) return;
@@ -1173,7 +1171,14 @@ function App() {
           ) : view === 'home' ? (
             <HomePlaceholder onNavigate={navigate} />
           ) : view === 'summary' ? (
-            <SummaryPlaceholder onNavigate={navigate} />
+            <SummaryView
+              initialDocumentId={activeDocumentId}
+              preferredProvider={preferredProvider}
+              onDocumentsChanged={refreshDocuments}
+              onDirtyChange={setSummaryDirty}
+              onDocumentChange={handleSummaryDocumentChange}
+              onNavigate={navigate}
+            />
           ) : (
             <div className={`chat-view${readerOpen ? ' is-reader-open' : ''}`}>
               {readerOpen ? (

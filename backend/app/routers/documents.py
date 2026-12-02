@@ -1,12 +1,14 @@
 import logging
+from collections.abc import AsyncIterator
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
 from uuid import uuid4
 
 from fastapi import APIRouter, Depends, File, HTTPException, Query, Response, UploadFile
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, StreamingResponse
 from sqlalchemy.orm import Session
+from starlette.concurrency import iterate_in_threadpool
 
 from app.core.config import Settings, get_settings
 from app.core.dependencies import get_current_user
@@ -22,6 +24,8 @@ from app.models.schemas import (
     DocumentPreviewResponse,
     DocumentResponse,
     DocumentStatsResponse,
+    DocumentSummarySaveRequest,
+    DocumentSummaryStreamRequest,
     DocumentUpdateRequest,
     TagCount,
     UploadResponse,
@@ -38,6 +42,8 @@ from app.services.document_service import (
     DocumentNotFoundError,
     DocumentService,
 )
+from app.services.rag_service import ProviderUnavailableError
+from app.services.summary_service import summary_service
 
 router = APIRouter()
 logger = logging.getLogger(__name__)
@@ -50,6 +56,8 @@ MIME_CONTENT_MISMATCH_DETAIL = "文件类型与文件内容不一致。"
 QUEUE_UNAVAILABLE_DETAIL = "索引服务暂不可用，服务器正在关闭。"
 DOCUMENT_BUSY_DELETE_DETAIL = "该文档仍在索引中，请稍后再试。"
 DOCUMENT_PREVIEW_NOT_READY_DETAIL = "文档尚未完成索引，暂时无法预览。"
+DOCUMENT_SUMMARY_NOT_READY_DETAIL = "文档尚未完成索引，暂时无法生成总结。"
+DOCUMENT_SUMMARY_PROVIDER_DETAIL = "该模型未配置密钥，无法使用。"
 DOCUMENT_FILE_MISSING_DETAIL = "原始文件已丢失，请重新上传。"
 UPLOAD_ACCEPTED_MESSAGE = "文档已接收，正在后台建立索引。"
 # A preview is a reading aid, not a download: cap the payload so opening a
@@ -493,6 +501,123 @@ def preview_document(
         truncated=truncated,
         has_page_numbers=parsed.has_page_numbers,
     )
+
+
+async def _summary_event_stream(
+    *,
+    owner_id: str,
+    document_id: str,
+    provider: str | None,
+    page_count: int | None,
+) -> AsyncIterator[str]:
+    """Render the summary service's frames as SSE lines.
+
+    The service iterator does blocking vector and model work, so each step runs
+    in the threadpool; the generator is closed in ``finally`` to release a
+    provider stream on client disconnect.
+    """
+    events = summary_service.stream_events(
+        owner_id=owner_id,
+        document_id=document_id,
+        provider=provider,
+        page_count=page_count,
+    )
+    try:
+        async for event in iterate_in_threadpool(events):
+            yield event.to_sse()
+    finally:
+        close = getattr(events, "close", None)
+        if close is not None:
+            try:
+                close()
+            except (RuntimeError, ValueError):  # pragma: no cover - worker owns it
+                logger.debug("summary stream was still running during close")
+
+
+@router.post(
+    "/{document_id}/summary/stream",
+    responses={200: {"content": {"text/event-stream": {}}}},
+    response_class=StreamingResponse,
+)
+async def stream_document_summary(
+    document_id: str,
+    payload: DocumentSummaryStreamRequest | None = None,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> StreamingResponse:
+    """Stream a summary and key insights for one indexed document (T5).
+
+    Zero write side effects: the client saves a draft through
+    ``PUT /{document_id}/summary``. Only ``status == "ready"`` documents can be
+    summarised; an explicitly requested provider without a key is a 409 before
+    the stream starts.
+    """
+    try:
+        document = DocumentService(db).get_document(document_id, owner_id=current_user.id)
+    except DocumentNotFoundError:
+        raise HTTPException(status_code=404, detail=DOCUMENT_NOT_FOUND_DETAIL) from None
+
+    if document.status != "ready":
+        raise HTTPException(status_code=409, detail=DOCUMENT_SUMMARY_NOT_READY_DETAIL)
+
+    provider = payload.provider if payload is not None else None
+    try:
+        summary_service.provider_model_for(provider)
+    except ProviderUnavailableError:
+        raise HTTPException(
+            status_code=409,
+            detail=DOCUMENT_SUMMARY_PROVIDER_DETAIL,
+        ) from None
+
+    return StreamingResponse(
+        _summary_event_stream(
+            owner_id=current_user.id,
+            document_id=document.id,
+            provider=provider,
+            page_count=document.page_count,
+        ),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "X-Accel-Buffering": "no",
+        },
+    )
+
+
+@router.put("/{document_id}/summary", response_model=DocumentResponse)
+def save_document_summary(
+    document_id: str,
+    payload: DocumentSummarySaveRequest,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> DocumentResponse:
+    """Overwrite the saved summary and insights, refreshing the timestamp."""
+    try:
+        document = DocumentService(db).save_summary(
+            current_user.id,
+            document_id,
+            full_summary=payload.full_summary,
+            key_insights=payload.key_insights,
+        )
+    except DocumentNotFoundError:
+        raise HTTPException(status_code=404, detail=DOCUMENT_NOT_FOUND_DETAIL) from None
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from None
+    return _to_response(document)
+
+
+@router.delete("/{document_id}/summary", response_model=DocumentResponse)
+def delete_document_summary(
+    document_id: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> DocumentResponse:
+    """Clear the saved summary without deleting the document or its chunks."""
+    try:
+        document = DocumentService(db).delete_summary(current_user.id, document_id)
+    except DocumentNotFoundError:
+        raise HTTPException(status_code=404, detail=DOCUMENT_NOT_FOUND_DETAIL) from None
+    return _to_response(document)
 
 
 @router.delete("/{document_id}", status_code=204)
