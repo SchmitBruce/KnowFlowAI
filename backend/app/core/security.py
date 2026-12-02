@@ -59,11 +59,16 @@ def verify_password(password_hash: str, password: str) -> bool:
     return hmac.compare_digest(actual, expected)
 
 
-def create_access_token(user_id: str, settings: Settings) -> str:
+def create_access_token(
+    user_id: str, settings: Settings, *, token_version: int = 0
+) -> str:
     now = datetime.now(UTC)
     return jwt.encode(
         {
             "sub": user_id,
+            # ``ver`` is compared against ``users.token_version`` on every
+            # request, so a password change can revoke all older tokens.
+            "ver": token_version,
             "iat": now,
             "exp": now + timedelta(minutes=settings.jwt_expire_minutes),
         },
@@ -72,7 +77,12 @@ def create_access_token(user_id: str, settings: Settings) -> str:
     )
 
 
-def decode_access_token(token: str, settings: Settings) -> str:
+def decode_access_token_payload(token: str, settings: Settings) -> tuple[str, int]:
+    """Return ``(subject, token_version)`` from a verified bearer token.
+
+    Tokens issued before ``ver`` existed decode as version ``0`` so in-flight
+    sessions keep working until the account password changes.
+    """
     payload = jwt.decode(
         token,
         settings.jwt_secret_key_value,
@@ -82,4 +92,13 @@ def decode_access_token(token: str, settings: Settings) -> str:
     subject = payload.get("sub")
     if not isinstance(subject, str) or not subject:
         raise jwt.InvalidTokenError("Token subject is missing.")
+    version = payload.get("ver", 0)
+    # bool is a subclass of int; reject it explicitly so True is not read as 1.
+    if isinstance(version, bool) or not isinstance(version, int):
+        raise jwt.InvalidTokenError("Token version is invalid.")
+    return subject, version
+
+
+def decode_access_token(token: str, settings: Settings) -> str:
+    subject, _ = decode_access_token_payload(token, settings)
     return subject

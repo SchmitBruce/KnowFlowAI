@@ -10,10 +10,21 @@ from collections.abc import Iterator
 from functools import lru_cache
 from typing import Any
 
-from sqlalchemy import Engine, create_engine, event
+from sqlalchemy import Engine, create_engine, event, inspect, text
 from sqlalchemy.orm import DeclarativeBase, Session, sessionmaker
 
 from app.core.config import get_settings
+
+# Idempotent column backfills for databases created before a column was added.
+# ``create_all`` only creates missing tables, never alters existing ones, so
+# these ``ALTER TABLE ... ADD COLUMN`` statements run at startup. Keep the DDL
+# portable across SQLite and PostgreSQL and reuse this map for later tickets.
+_SCHEMA_COLUMNS: dict[str, tuple[tuple[str, str], ...]] = {
+    "users": (
+        ("token_version", "INTEGER NOT NULL DEFAULT 0"),
+        ("preferred_llm_provider", "VARCHAR(32)"),
+    ),
+}
 
 
 class Base(DeclarativeBase):
@@ -38,6 +49,24 @@ def _enable_sqlite_foreign_keys(dbapi_connection: Any, _connection_record: Any) 
         cursor.close()
 
 
+def _ensure_schema_columns(engine: Engine) -> None:
+    """Add missing columns declared in ``_SCHEMA_COLUMNS`` to existing tables."""
+    inspector = inspect(engine)
+    existing_tables = set(inspector.get_table_names())
+    for table, columns in _SCHEMA_COLUMNS.items():
+        if table not in existing_tables:
+            continue
+        present = {column["name"] for column in inspector.get_columns(table)}
+        missing = [(name, ddl) for name, ddl in columns if name not in present]
+        if not missing:
+            continue
+        with engine.begin() as connection:
+            for name, ddl in missing:
+                connection.execute(
+                    text(f'ALTER TABLE "{table}" ADD COLUMN "{name}" {ddl}')
+                )
+
+
 class Database:
     """Own one engine together with its session factory."""
 
@@ -55,6 +84,7 @@ class Database:
         import app.db.models  # noqa: F401  # register models on Base.metadata
 
         Base.metadata.create_all(self.engine)
+        _ensure_schema_columns(self.engine)
 
     def session(self) -> Session:
         return self.session_factory()

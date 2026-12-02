@@ -1,0 +1,111 @@
+/* Hallmark · KnowFlow AI locked workspace tokens · theme: Dose (B) + dual-pane reader (A) · v2.0.0 */
+:root {
+  color-scheme: light;
+
+  /* Spacing scale (4pt / Hallmark standard) */
+  --space-3xs: 2px;
+  --space-2xs: 4px;
+  --space-xs: 8px;
+  --space-sm: 12px;
+  --space-md: 16px;
+  --space-lg: 24px;
+  --space-xl: 40px;
+  --space-2xl: 64px;
+  --space-3xl: 96px;
+  --space-4xl: 144px;
+
+  /* App screen fixed type scale (ratio ~1.18, 16px body) */
+  --text-xs: 0.75rem;
+  --text-sm: 0.875rem;
+  --text-md: 1rem;
+  --text-lg: 1.15rem;
+  --text-xl: 1.35rem;
+  --text-2xl: 1.65rem;
+  --text-3xl: 2rem;
+  --text-display-s: 1.35rem;
+  --text-display: 1.65rem;
+  --text-section: 1.15rem;
+  --text-title: 1rem;
+  --text-lead: 1rem;
+
+  /* Motion easings & durations (state only, transform & opacity) */
+  --ease-out: cubic-bezier(0.16, 1, 0.3, 1);
+  --ease-in: cubic-bezier(0.7, 0, 0.84, 0);
+  --ease-in-out: cubic-bezier(0.65, 0, 0.35, 1);
+  --dur-micro: 120ms;
+  --dur-short: 220ms;
+  --dur-long: 420ms;
+
+  /* Elevation z-index ladder */
+  --z-base: 1;
+  --z-raised: 10;
+  --z-dropdown: 100;
+  --z-sticky: 200;
+  --z-sticky-nav: 300;
+  --z-modal: 400;
+  --z-toast: 500;
+  --z-tooltip: 600;
+
+  /* Surfaces & Ink: Dose daylight warm paper + crisp elevated sheet */
+  --color-paper: oklch(97.6% 0.011 88);
+  --color-sheet: oklch(99.4% 0.006 88);
+  --color-paper-2: oklch(95.4% 0.016 145);
+  --color-paper-3: oklch(92.2% 0.028 155);
+  --color-ink: oklch(21% 0.025 170);
+  --color-ink-2: oklch(32% 0.02 170);
+  --color-muted: oklch(48% 0.022 165);
+  --color-rule: oklch(86.5% 0.02 145);
+  --color-rule-strong: oklch(76% 0.025 150);
+
+  /* Signal & Focus: Pharmacy forest green */
+  --color-accent: oklch(48% 0.125 160);
+  --color-accent-deep: oklch(41% 0.11 162);
+  --color-accent-soft: oklch(90% 0.06 160);
+  --color-accent-ink: oklch(99% 0.006 160);
+  --color-focus: oklch(45% 0.14 160);
+
+  /* Inset Floating Navigation Pod: Deep pine-ink */
+  --color-rail: oklch(19% 0.024 168);
+  --color-rail-2: oklch(25% 0.028 166);
+  --color-rail-ink: oklch(95% 0.01 155);
+  --color-rail-muted: oklch(72% 0.02 162);
+  --color-rail-rule: oklch(29% 0.024 168);
+  --color-rail-active: oklch(31% 0.048 162);
+
+  /* Semantic Document & Knowledge Health states (>= 4.5:1 contrast on soft fills) */
+  --color-ready: oklch(41% 0.12 158);
+  --color-ready-soft: oklch(93% 0.04 158);
+  --color-processing: oklch(43% 0.15 252);
+  --color-processing-soft: oklch(94% 0.035 252);
+  --color-failed: oklch(44% 0.17 27);
+  --color-failed-soft: oklch(94% 0.035 27);
+  --color-error: oklch(46% 0.18 27);
+  --color-success: oklch(43% 0.12 155);
+  --color-warning: oklch(52% 0.14 75);
+
+  /* Typography (3-family ceiling: Display Grotesk + Humanist Sans + Tabular Mono) */
+  --font-display: "Schibsted Grotesk", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", ui-sans-serif, system-ui, sans-serif;
+  --font-body: "Instrument Sans", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", ui-sans-serif, system-ui, sans-serif;
+  --font-outlier: "DM Mono", "Cascadia Mono", "Consolas", ui-monospace, monospace;
+  --tracking-display: -0.025em;
+  --display-weight: 700;
+
+  /* Shell geometry, radii & app control density */
+  --container: 1440px;
+  --gutter: 32px;
+  --gap-columns: 24px;
+  --shell-gap: var(--space-sm);
+  --rail-w: 236px;
+  --rail-collapsed-w: 68px;
+  --reader-split: minmax(0, 1.2fr) minmax(0, 1fr);
+  --radius-shell: 16px;
+  --radius-card: 14px;
+  --radius-input: 10px;
+  --radius-pill: 999px;
+  --rule-hair: 1px;
+  --rule-bar: 2px;
+  --control-h: 38px;
+  --control-h-compact: 32px;
+  --shadow-card: 0 1px 2px oklch(24% 0.02 165 / 0.06);
+  --shadow-float: 0 12px 28px -12px oklch(20% 0.03 165 / 0.24);
+}

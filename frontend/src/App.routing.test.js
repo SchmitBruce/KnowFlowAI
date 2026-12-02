@@ -1,6 +1,7 @@
 import React from 'react';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import App from './App';
+import { api } from './auth';
 import { getConversation, getDocumentStats, listConversations, listDocuments } from './data';
 
 jest.mock('./chatStream', () => ({ streamAnswer: jest.fn() }));
@@ -38,12 +39,11 @@ const CONVERSATION = {
   updated_at: '2026-11-24T00:00:00Z',
 };
 
+const SIGNED_IN_USER = { id: 'user-1', email: 'ada@example.com', role: 'member' };
+
 function signIn() {
   window.localStorage.setItem('knowflow.access_token', 'token-123');
-  window.localStorage.setItem(
-    'knowflow.user',
-    JSON.stringify({ id: 'user-1', email: 'ada@example.com', role: 'member' })
-  );
+  window.localStorage.setItem('knowflow.user', JSON.stringify(SIGNED_IN_USER));
 }
 
 function useUrl(path) {
@@ -58,8 +58,13 @@ async function renderApp() {
 
 beforeEach(() => {
   jest.clearAllMocks();
+  jest.spyOn(api, 'get').mockImplementation((url) =>
+    String(url).includes('/api/auth/me')
+      ? Promise.resolve({ data: SIGNED_IN_USER })
+      : Promise.reject(new Error(`Unexpected api.get: ${url}`))
+  );
   window.localStorage.clear();
-  window.history.replaceState({}, '', '/');
+  window.history.replaceState({}, '', '/chat');
   listDocuments.mockResolvedValue({ documents: [DOCUMENT], total: 1, page: 1, page_size: 20 });
   listConversations.mockResolvedValue({ conversations: [CONVERSATION], total: 1 });
   getDocumentStats.mockResolvedValue({
@@ -84,6 +89,7 @@ beforeEach(() => {
 afterEach(() => {
   window.localStorage.clear();
   window.history.replaceState({}, '', '/');
+  jest.restoreAllMocks();
 });
 
 describe('App URL routing', () => {
@@ -136,7 +142,7 @@ describe('App URL routing', () => {
     await renderApp();
 
     expect(await screen.findByRole('alert')).toHaveTextContent('已不存在');
-    await waitFor(() => expect(window.location.pathname).toBe('/'));
+    await waitFor(() => expect(window.location.pathname).toBe('/chat'));
     expect(window.location.search).toBe('?doc=doc-1');
   });
 
@@ -153,7 +159,7 @@ describe('App URL routing', () => {
     expect(await screen.findByText('Seven years.')).toBeInTheDocument();
   });
 
-  it('returns to the empty route on New Chat but keeps the document', async () => {
+  it('returns to the empty chat route on New Chat but keeps the document', async () => {
     signIn();
     useUrl('/chat/conv-1?doc=doc-1');
     await renderApp();
@@ -163,7 +169,7 @@ describe('App URL routing', () => {
       fireEvent.click(screen.getByRole('button', { name: /新建对话/ }));
     });
 
-    await waitFor(() => expect(window.location.pathname).toBe('/'));
+    await waitFor(() => expect(window.location.pathname).toBe('/chat'));
     expect(window.location.search).toBe('?doc=doc-1');
     await waitFor(() => expect(screen.queryByText('Seven years.')).not.toBeInTheDocument());
   });
@@ -177,7 +183,7 @@ describe('App URL routing', () => {
     await act(async () => {
       fireEvent.click(screen.getByRole('button', { name: /新建对话/ }));
     });
-    await waitFor(() => expect(window.location.pathname).toBe('/'));
+    await waitFor(() => expect(window.location.pathname).toBe('/chat'));
 
     await act(async () => {
       window.history.back();
@@ -187,6 +193,28 @@ describe('App URL routing', () => {
 
     await waitFor(() => expect(window.location.pathname).toBe('/chat/conv-1'));
     expect(await screen.findByText('Seven years.')).toBeInTheDocument();
+  });
+
+  it('renders the workspace home at / instead of the chat surface', async () => {
+    signIn();
+    useUrl('/');
+
+    await renderApp();
+
+    expect(
+      await screen.findByRole('heading', { name: '向你的知识库提问，从这里开始' })
+    ).toBeInTheDocument();
+    expect(screen.queryByRole('textbox', { name: '消息' })).toBeNull();
+  });
+
+  it('returns an unknown path to the workspace home with a notice', async () => {
+    signIn();
+    useUrl('/missing-page');
+
+    await renderApp();
+
+    expect(await screen.findByText('未找到对应页面，已返回工作空间首页')).toBeInTheDocument();
+    await waitFor(() => expect(window.location.pathname).toBe('/'));
   });
 });
 
@@ -212,5 +240,16 @@ describe('App top-level views', () => {
 
     expect(await screen.findByRole('heading', { name: '智能出题' })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: '开始出题' })).toBeInTheDocument();
+  });
+
+  it('opens the document summary placeholder for /summary', async () => {
+    signIn();
+    useUrl('/summary?doc=doc-1');
+
+    await renderApp();
+
+    expect(
+      await screen.findByRole('heading', { name: '全文总结与核心洞察' })
+    ).toBeInTheDocument();
   });
 });

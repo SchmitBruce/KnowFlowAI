@@ -198,6 +198,7 @@ function Sidebar({
   onLoadMoreConversations,
   onSignOut,
   fileInputRef,
+  embedded = false,
 }) {
   const [renamingId, setRenamingId] = useState(null);
   const [draft, setDraft] = useState('');
@@ -217,12 +218,16 @@ function Sidebar({
   };
 
   return (
-    <aside className="sidebar">
+    <aside className={`sidebar${embedded ? ' is-embedded' : ''}`}>
       <div className="sidebar-header">
-        <div className="brand">
-          <span className="brand-name">知识问答助手</span>
-        </div>
-        <NavSection view={view} onNavigate={onNavigate} busy={busy} />
+        {embedded ? null : (
+          <>
+            <div className="brand">
+              <span className="brand-name">知识问答助手</span>
+            </div>
+            <NavSection view={view} onNavigate={onNavigate} busy={busy} />
+          </>
+        )}
         <button type="button" className="new-chat-btn" onClick={onNewChat} disabled={busy}>
           <span aria-hidden="true">+</span> 新建对话
         </button>
@@ -321,14 +326,16 @@ function Sidebar({
         </section>
       </div>
 
-      <div className="sidebar-footer">
-        <span className="user-email" title={session.user.email}>
-          {session.user.email}
-        </span>
-        <button type="button" className="sign-out-btn" onClick={onSignOut}>
-          退出登录
-        </button>
-      </div>
+      {embedded ? null : (
+        <div className="sidebar-footer">
+          <span className="user-email" title={session.user.email}>
+            {session.user.email}
+          </span>
+          <button type="button" className="sign-out-btn" onClick={onSignOut}>
+            退出登录
+          </button>
+        </div>
+      )}
     </aside>
   );
 }

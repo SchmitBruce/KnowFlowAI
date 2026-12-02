@@ -1,5 +1,6 @@
 import axios from 'axios';
 import { apiUrl } from './config';
+import { isSafeInternalUrl } from './routing';
 
 const TOKEN_KEY = 'knowflow.access_token';
 const USER_KEY = 'knowflow.user';
@@ -80,6 +81,16 @@ export function saveSession(tokenResponse) {
   return session;
 }
 
+/** Replace the cached user after /me or a preference update, keeping the token. */
+export function updateSessionUser(user) {
+  const current = loadSession();
+  if (!current || !user) return current;
+  session = { ...current, user };
+  writeStorage(USER_KEY, JSON.stringify(session.user));
+  notify('user-updated');
+  return session;
+}
+
 export function clearSession(reason = 'signed-out') {
   session = null;
   hydrated = true;
@@ -130,8 +141,67 @@ export async function register(email, password) {
   return saveSession(response.data);
 }
 
+/** Refresh the local user (including token_version state and preferences). */
+export async function fetchCurrentUser() {
+  if (!getAccessToken()) return null;
+  const response = await api.get(apiUrl('/api/auth/me'));
+  updateSessionUser(response.data);
+  return response.data;
+}
+
+export async function updatePreferences(preferredLlmProvider) {
+  const response = await api.patch(apiUrl('/api/auth/preferences'), {
+    preferred_llm_provider: preferredLlmProvider || null,
+  });
+  updateSessionUser(response.data);
+  return response.data;
+}
+
+/**
+ * Rotate the password and overwrite the local session with the fresh token.
+ *
+ * The backend invalidates every older token via token_version; keeping the new
+ * TokenResponse means the current operator does not have to sign in again.
+ */
+export async function changePassword(currentPassword, newPassword) {
+  const response = await api.post(apiUrl('/api/auth/password'), {
+    current_password: currentPassword,
+    new_password: newPassword,
+  });
+  return saveSession(response.data);
+}
+
 export function signOut() {
   clearSession('signed-out');
+}
+
+// Return-to-URL：只保存在内存里，刷新页面即失效；不写入 localStorage。
+let intendedUrl = null;
+let intendedEmail = null;
+
+export function rememberIntendedUrl(url) {
+  if (isSafeInternalUrl(url)) intendedUrl = url;
+}
+
+/**
+ * Consume the pending URL for the account that just signed in.
+ *
+ * 首次登录或同一邮箱返回暂存路径；换成另一个邮箱则落回首页，避免把上一个
+ * 账号的深链错误地交给新账号。
+ */
+export function consumeIntendedUrl(email) {
+  const normalizedEmail =
+    typeof email === 'string' ? email.trim().toLowerCase() : '';
+  const sameAccount = intendedEmail === null || intendedEmail === normalizedEmail;
+  const target = intendedUrl;
+  intendedUrl = null;
+  intendedEmail = normalizedEmail || null;
+  return sameAccount && target ? target : '/';
+}
+
+export function resetIntendedUrl() {
+  intendedUrl = null;
+  intendedEmail = null;
 }
 
 function serverDetail(error) {

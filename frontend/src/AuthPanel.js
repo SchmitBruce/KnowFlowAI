@@ -104,7 +104,13 @@ function AuthPanel({ notice, onAuthenticated }) {
             required
           />
           {isRegister ? (
-            <p className="auth-hint">至少 {MIN_PASSWORD_LENGTH} 个字符。</p>
+            <p className="auth-hint" role="status">
+              {password && password.length < MIN_PASSWORD_LENGTH
+                ? `密码至少需要 ${MIN_PASSWORD_LENGTH} 个字符（还差 ${
+                    MIN_PASSWORD_LENGTH - password.length
+                  } 个）。`
+                : `至少 ${MIN_PASSWORD_LENGTH} 个字符。`}
+            </p>
           ) : null}
         </div>
 

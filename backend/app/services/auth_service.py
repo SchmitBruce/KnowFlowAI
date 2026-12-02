@@ -21,6 +21,14 @@ class InvalidCredentialsError(ValueError):
     """Raised when an email and password pair cannot be authenticated."""
 
 
+class CurrentPasswordIncorrectError(ValueError):
+    """Raised when a password change supplies the wrong current password."""
+
+
+class PasswordUnchangedError(ValueError):
+    """Raised when the requested new password equals the current one."""
+
+
 def normalize_email(email: str) -> str:
     return email.strip().lower()
 
@@ -57,4 +65,29 @@ class AuthService:
         password_hash = user.password_hash if user is not None else _DUMMY_PASSWORD_HASH
         if not verify_password(password_hash, password) or user is None:
             raise InvalidCredentialsError(INVALID_CREDENTIALS_MESSAGE)
+        return user
+
+    def update_preferences(
+        self, *, user: User, preferred_llm_provider: str | None
+    ) -> User:
+        """Persist the account's default LLM preference (``None`` clears it)."""
+        user.preferred_llm_provider = preferred_llm_provider
+        self.session.commit()
+        self.session.refresh(user)
+        return user
+
+    def change_password(
+        self, *, user: User, current_password: str, new_password: str
+    ) -> User:
+        """Replace the password and revoke every token issued before now."""
+        if not verify_password(user.password_hash, current_password):
+            raise CurrentPasswordIncorrectError(INVALID_CREDENTIALS_MESSAGE)
+        if verify_password(user.password_hash, new_password):
+            raise PasswordUnchangedError(INVALID_CREDENTIALS_MESSAGE)
+
+        user.password_hash = hash_password(new_password)
+        # Bumping the version invalidates all outstanding JWTs in one write.
+        user.token_version += 1
+        self.session.commit()
+        self.session.refresh(user)
         return user

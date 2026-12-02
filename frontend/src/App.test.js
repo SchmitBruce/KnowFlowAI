@@ -14,10 +14,12 @@ function renderApp() {
 
 beforeEach(() => {
   window.localStorage.clear();
+  window.history.replaceState({}, '', '/');
 });
 
 afterEach(() => {
   window.localStorage.clear();
+  window.history.replaceState({}, '', '/');
   jest.resetModules();
 });
 
@@ -31,7 +33,7 @@ describe('App authentication gate', () => {
     expect(markup).not.toContain('上传 PDF / Word / PPT');
   });
 
-  it('shows the workspace and the signed-in account when a session exists', () => {
+  it('shows the workspace home and the signed-in account when a session exists', () => {
     window.localStorage.setItem('knowflow.access_token', 'token-123');
     window.localStorage.setItem(
       'knowflow.user',
@@ -40,12 +42,15 @@ describe('App authentication gate', () => {
 
     const markup = renderApp();
 
+    expect(markup).toContain('工作空间首页');
+    expect(markup).toContain('首页');
+    expect(markup).toContain('知识库');
+    expect(markup).toContain('AI 对话');
+    expect(markup).toContain('文档总结');
+    expect(markup).toContain('学习测验');
     expect(markup).toContain('ada@example.com');
-    expect(markup).toContain('上传 PDF / Word / PPT');
-    expect(markup).toContain('新建对话');
-    expect(markup).toContain('文档');
-    expect(markup).toContain('会话');
-    expect(markup).toContain('退出登录');
+    expect(markup).toContain('个人中心与设置');
+    expect(markup).not.toContain('上传 PDF / Word / PPT');
     expect(markup).not.toContain('auth-email');
   });
 });

@@ -3,6 +3,9 @@ from typing import Literal
 
 from pydantic import BaseModel, Field, field_validator, model_validator
 
+# Providers a user may pin as their default generation model.
+LlmProviderName = Literal["deepseek", "gemini", "openai"]
+
 
 class RegisterRequest(BaseModel):
     email: str = Field(min_length=3, max_length=320)
@@ -32,7 +35,17 @@ class UserResponse(BaseModel):
     id: str
     email: str
     role: Literal["member", "admin"]
+    preferred_llm_provider: LlmProviderName | None = None
     created_at: datetime
+
+
+class UpdatePreferencesRequest(BaseModel):
+    preferred_llm_provider: LlmProviderName | None = None
+
+
+class ChangePasswordRequest(BaseModel):
+    current_password: str = Field(..., min_length=1, max_length=128)
+    new_password: str = Field(..., min_length=12, max_length=128)
 
 
 class TokenResponse(BaseModel):

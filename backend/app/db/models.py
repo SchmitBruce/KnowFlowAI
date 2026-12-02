@@ -40,6 +40,10 @@ class User(Base):
     email: Mapped[str] = mapped_column(String(320), unique=True, index=True, nullable=False)
     password_hash: Mapped[str] = mapped_column(String(512), nullable=False)
     role: Mapped[UserRole] = mapped_column(String(16), default="member", nullable=False)
+    # Bumped when a password changes so every previously issued JWT is rejected.
+    token_version: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    # Global default LLM preference; empty means "use the configured order".
+    preferred_llm_provider: Mapped[str | None] = mapped_column(String(32), nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=utc_now, nullable=False
     )

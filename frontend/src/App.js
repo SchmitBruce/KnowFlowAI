@@ -6,7 +6,19 @@ import KnowledgeView from './KnowledgeView';
 import MessageList from './MessageList';
 import QuizView from './QuizView';
 import Sidebar from './Sidebar';
-import { apiErrorMessage, getAccessToken, loadSession, signOut, subscribeSession } from './auth';
+import AccountSettingsModal from './components/AccountSettingsModal';
+import WorkspaceShell from './components/WorkspaceShell';
+import { ErrorBoundary } from './components/WorkspaceStates';
+import {
+  apiErrorMessage,
+  consumeIntendedUrl,
+  fetchCurrentUser,
+  getAccessToken,
+  loadSession,
+  rememberIntendedUrl,
+  signOut,
+  subscribeSession,
+} from './auth';
 import { streamAnswer } from './chatStream';
 import {
   deleteConversation,
@@ -22,12 +34,15 @@ import {
   loadDocumentPages,
 } from './paging';
 import {
+  HOME_PATH,
   buildChatUrl,
   buildViewUrl,
+  currentLocation,
+  isSafeInternalUrl,
+  parseRoute,
   pushLocation,
   readLocation,
   replaceLocation,
-  viewFromPath,
 } from './routing';
 
 const ALLOWED_EXTENSIONS = ['.pdf', '.docx', '.pptx'];
@@ -35,6 +50,51 @@ const ALLOWED_EXTENSIONS = ['.pdf', '.docx', '.pptx'];
 // and give up after ~3 minutes so a stuck row cannot hammer the API forever.
 const INDEX_POLL_INTERVAL_MS = 1500;
 const INDEX_POLL_MAX_ATTEMPTS = 120;
+const UNKNOWN_PATH_NOTICE = '未找到对应页面，已返回工作空间首页';
+
+// T1 只落地壳体与路由；首页枢纽（T7）和文档总结（T5）先用干净的过渡面板占位。
+function HomePlaceholder({ onNavigate }) {
+  return (
+    <div className="page-container module-page">
+      <section className="module-placeholder" aria-labelledby="home-preview-heading">
+        <p className="placeholder-kicker">工作空间首页</p>
+        <h1 id="home-preview-heading">向你的知识库提问，从这里开始</h1>
+        <p>
+          首页枢纽将汇总文档健康度、最近文档与错题巩固（T7）。现在可以先进入知识库
+          上传文档，或直接开始 AI 对话。
+        </p>
+        <div className="placeholder-actions">
+          <button type="button" className="primary-button" onClick={() => onNavigate('knowledge')}>
+            前往知识库
+          </button>
+          <button type="button" className="ghost-button" onClick={() => onNavigate('chat')}>
+            开始 AI 对话
+          </button>
+        </div>
+      </section>
+    </div>
+  );
+}
+
+function SummaryPlaceholder({ onNavigate }) {
+  return (
+    <div className="page-container module-page">
+      <section className="module-placeholder" aria-labelledby="summary-preview-heading">
+        <p className="placeholder-kicker">文档总结</p>
+        <h1 id="summary-preview-heading">全文总结与核心洞察</h1>
+        <p>
+          文档总结工作台（T5）将提供分段流式生成、核心洞察编辑与 Markdown 导出。
+          当前请先在知识库准备一份已就绪的文档。
+        </p>
+        <div className="placeholder-actions">
+          <button type="button" className="primary-button" onClick={() => onNavigate('knowledge')}>
+            前往知识库
+          </button>
+        </div>
+      </section>
+    </div>
+  );
+}
 
 function toMessage(message) {
   return {
@@ -47,7 +107,13 @@ function toMessage(message) {
 }
 
 function App() {
+  // 路由只解析一次：初始 URL 决定首屏视图，之后由显式导航和 popstate 驱动。
+  const initialRouteRef = useRef(null);
+  if (initialRouteRef.current === null) initialRouteRef.current = parseRoute();
+  const initialRoute = initialRouteRef.current;
+
   const [session, setSession] = useState(loadSession);
+  const accessToken = session ? session.accessToken : null;
   const [authNotice, setAuthNotice] = useState('');
   const [documents, setDocuments] = useState([]);
   const [documentTotal, setDocumentTotal] = useState(0);
@@ -59,13 +125,17 @@ function App() {
   const [conversationPages, setConversationPages] = useState(1);
   // The URL is the source of truth for the open thread, so a refresh, a
   // bookmark or a shared link restores the same conversation (KF-018).
-  const [activeDocumentId, setActiveDocumentId] = useState(
-    () => readLocation().documentId
-  );
+  const [activeDocumentId, setActiveDocumentId] = useState(initialRoute.documentId);
   const [activeConversationId, setActiveConversationId] = useState(
-    () => readLocation().conversationId
+    initialRoute.conversationId
   );
-  const [view, setView] = useState(() => viewFromPath(window.location.pathname));
+  const [view, setView] = useState(
+    initialRoute.view === 'unknown' ? 'home' : initialRoute.view
+  );
+  const [routeNotice, setRouteNotice] = useState(
+    initialRoute.view === 'unknown' ? UNKNOWN_PATH_NOTICE : ''
+  );
+  const [settingsOpen, setSettingsOpen] = useState(false);
   const [messages, setMessages] = useState([]);
   const [input, setInput] = useState('');
   const [streaming, setStreaming] = useState(false);
@@ -128,15 +198,41 @@ function App() {
         setActiveConversationId(null);
         setActiveDocumentId(null);
         setError(null);
-        setView('chat');
-        replaceLocation('/');
-        setAuthNotice(reason === 'expired' ? '登录状态已过期，请重新登录。' : '');
+        setSettingsOpen(false);
+        setView('home');
+        if (reason === 'expired') {
+          // 保留地址栏的深链，登录成功后据此跳回；不把登录页写进历史。
+          rememberIntendedUrl(currentLocation());
+          setAuthNotice('登录状态已过期，请重新登录。');
+        } else {
+          replaceLocation(HOME_PATH);
+          setAuthNotice('');
+        }
       }),
     []
   );
 
+  // 未登录直接打开深链时，先记下目标地址；登录成功后再消费。
   useEffect(() => {
-    if (!session) return undefined;
+    if (!session) rememberIntendedUrl(currentLocation());
+    // 只在首次挂载时记录，登录成功由 handleAuthenticated 消费。
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // 未知路径在挂载时立即回到首页，并保留一次可读的提示。
+  useEffect(() => {
+    if (initialRoute.view === 'unknown') replaceLocation(HOME_PATH);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // 启动期静默水合：刷新 preferred_llm_provider 并校验 token_version。
+  // 401 由 axios 拦截器统一登出；其他错误保持静默，不打断工作台。
+  useEffect(() => {
+    if (accessToken) fetchCurrentUser().catch(() => undefined);
+  }, [accessToken]);
+
+  useEffect(() => {
+    if (!accessToken) return undefined;
     let cancelled = false;
 
     (async () => {
@@ -183,18 +279,18 @@ function App() {
     return () => {
       cancelled = true;
     };
-  }, [session, applyDocuments, applyConversations, applyConversation]);
+  }, [accessToken, applyDocuments, applyConversations, applyConversation]);
 
   // Keep the address bar in step with the open thread. `replaceState` keeps the
   // history readable: only explicit navigation (opening a conversation or New
-  // Chat) adds an entry. Knowledge and quiz pages own their URL.
+  // Chat) adds an entry. Knowledge, quiz and summary pages own their URL.
   useEffect(() => {
-    if (!session) return;
+    if (!accessToken) return;
     if (view !== 'chat') return;
     replaceLocation(
       buildChatUrl({ conversationId: activeConversationId, documentId: activeDocumentId })
     );
-  }, [session, view, activeConversationId, activeDocumentId]);
+  }, [accessToken, view, activeConversationId, activeDocumentId]);
 
   useEffect(() => {
     const node = endRef.current;
@@ -380,30 +476,46 @@ function App() {
 
   // Back/forward must reopen whatever the URL points at.
   useEffect(() => {
-    if (!session) return undefined;
+    if (!accessToken) return undefined;
     const handlePopState = () => {
-      const { conversationId, documentId } = readLocation();
-      setView(viewFromPath(window.location.pathname));
-      setActiveDocumentId(documentId);
-      if (!conversationId) {
+      const route = parseRoute();
+      if (!route.known) {
+        replaceLocation(HOME_PATH);
+        setView('home');
+        setRouteNotice(UNKNOWN_PATH_NOTICE);
         setActiveConversationId(null);
         setMessages([]);
         return;
       }
-      if (conversationId !== activeConversationId) openConversation(conversationId);
+      setRouteNotice('');
+      setView(route.view);
+      setActiveDocumentId(route.documentId);
+      if (route.view !== 'chat') return;
+      if (!route.conversationId) {
+        setActiveConversationId(null);
+        setMessages([]);
+        return;
+      }
+      if (route.conversationId !== activeConversationId) openConversation(route.conversationId);
     };
     window.addEventListener('popstate', handlePopState);
     return () => window.removeEventListener('popstate', handlePopState);
-  }, [session, activeConversationId, openConversation]);
+  }, [accessToken, activeConversationId, openConversation]);
 
   const navigate = useCallback(
     (nextView) => {
       if (nextView === view) return;
       setView(nextView);
       setError(null);
-      pushLocation(buildViewUrl(nextView, { documentId: activeDocumentId }));
+      setRouteNotice('');
+      pushLocation(
+        buildViewUrl(nextView, {
+          documentId: activeDocumentId,
+          conversationId: activeConversationId,
+        })
+      );
     },
-    [view, activeDocumentId]
+    [view, activeDocumentId, activeConversationId]
   );
 
   const handleUpload = async (file) => {
@@ -450,7 +562,7 @@ function App() {
   }, [processingIds]);
 
   useEffect(() => {
-    if (!session || !processingIds || indexPollAttempts >= INDEX_POLL_MAX_ATTEMPTS) {
+    if (!accessToken || !processingIds || indexPollAttempts >= INDEX_POLL_MAX_ATTEMPTS) {
       return undefined;
     }
     let cancelled = false;
@@ -469,7 +581,7 @@ function App() {
       cancelled = true;
       clearTimeout(timer);
     };
-  }, [session, processingIds, indexPollAttempts, refreshDocuments]);
+  }, [accessToken, processingIds, indexPollAttempts, refreshDocuments]);
 
   const handleDeleteDocument = async (document) => {
     if (!window.confirm(`确定删除“${document.filename}”？此操作无法撤销。`)) return;
@@ -559,8 +671,44 @@ function App() {
     }
   };
 
+  const handleAuthenticated = useCallback((nextSession) => {
+    setAuthNotice('');
+    const email = nextSession && nextSession.user ? nextSession.user.email : '';
+    const target = consumeIntendedUrl(email);
+    if (target && isSafeInternalUrl(target) && target !== currentLocation()) {
+      replaceLocation(target);
+    }
+
+    const route = parseRoute();
+    const nextView = route.known ? route.view : 'home';
+    setView(nextView);
+    setActiveDocumentId(route.documentId);
+    setActiveConversationId(nextView === 'chat' ? route.conversationId : null);
+    // 让首屏数据加载接手登录前暂存的深链。
+    restoreTargetRef.current = {
+      conversationId: route.conversationId,
+      documentId: route.documentId,
+    };
+
+    if (route.known) {
+      setRouteNotice('');
+    } else {
+      replaceLocation(HOME_PATH);
+      setRouteNotice(UNKNOWN_PATH_NOTICE);
+    }
+  }, []);
+
+  const handleSignOut = useCallback(() => {
+    setSettingsOpen(false);
+    signOut();
+  }, []);
+
   if (!session) {
-    return <AuthPanel notice={authNotice} onAuthenticated={() => setAuthNotice('')} />;
+    return (
+      <ErrorBoundary>
+        <AuthPanel notice={authNotice} onAuthenticated={handleAuthenticated} />
+      </ErrorBoundary>
+    );
   }
 
   const busy = streaming || loadingConversation;
@@ -570,86 +718,125 @@ function App() {
   );
 
   return (
-    <div className="app">
-      <Sidebar
-        session={session}
+    <ErrorBoundary>
+      <WorkspaceShell
         view={view}
-        documents={documents}
-        conversations={conversations}
-        activeDocumentId={activeDocumentId}
-        activeConversationId={activeConversationId}
-        uploading={uploading}
-        busyDocumentId={busyDocumentId}
-        busy={busy}
-        hasMoreDocuments={
-          documents.length < documentTotal && documentPages < MAX_LOADED_PAGES
-        }
-        hasMoreConversations={
-          conversations.length < conversationTotal &&
-          conversationPages < MAX_LOADED_PAGES
-        }
-        loadingMore={loadingMore}
-        fileInputRef={uploadInputRef}
+        session={session}
         onNavigate={navigate}
-        onNewChat={startNewChat}
-        onUpload={handleUpload}
-        onSelectDocument={selectDocument}
-        onDeleteDocument={handleDeleteDocument}
-        onReindexDocument={handleReindexDocument}
-        onLoadMoreDocuments={loadMoreDocuments}
-        onSelectConversation={(conversationId) =>
-          openConversation(conversationId, { push: true })
-        }
-        onRenameConversation={handleRenameConversation}
-        onDeleteConversation={handleDeleteConversation}
-        onLoadMoreConversations={loadMoreConversations}
-        onSignOut={signOut}
-      />
-
-      {view === 'knowledge' ? (
-        <KnowledgeView onDocumentsChanged={refreshDocuments} />
-      ) : view === 'quiz' ? (
-        <QuizView />
-      ) : (
-        <div className="main-container">
-          {error ? (
-            <div className="banner banner-error" role="alert">
-              <span>{error.message}</span>
+        onOpenSettings={() => setSettingsOpen(true)}
+      >
+        <div className="workspace-content">
+          {routeNotice ? (
+            <div className="workspace-notice" role="status">
+              <span>{routeNotice}</span>
               <button
                 type="button"
                 className="icon-button"
-                aria-label="关闭错误提示"
-                onClick={() => setError(null)}
+                aria-label="关闭提示"
+                onClick={() => setRouteNotice('')}
               >
                 ×
               </button>
             </div>
           ) : null}
 
-          <MessageList
-            messages={messages}
-            onRetry={retry}
-            onUploadClick={() => uploadInputRef.current && uploadInputRef.current.click()}
-            loading={loadingConversation}
-            endRef={endRef}
-          />
+          {view === 'knowledge' ? (
+            <KnowledgeView onDocumentsChanged={refreshDocuments} />
+          ) : view === 'quiz' ? (
+            <QuizView />
+          ) : view === 'home' ? (
+            <HomePlaceholder onNavigate={navigate} />
+          ) : view === 'summary' ? (
+            <SummaryPlaceholder onNavigate={navigate} />
+          ) : (
+            <div className="chat-view">
+              <Sidebar
+                embedded
+                session={session}
+                view={view}
+                documents={documents}
+                conversations={conversations}
+                activeDocumentId={activeDocumentId}
+                activeConversationId={activeConversationId}
+                uploading={uploading}
+                busyDocumentId={busyDocumentId}
+                busy={busy}
+                hasMoreDocuments={
+                  documents.length < documentTotal && documentPages < MAX_LOADED_PAGES
+                }
+                hasMoreConversations={
+                  conversations.length < conversationTotal &&
+                  conversationPages < MAX_LOADED_PAGES
+                }
+                loadingMore={loadingMore}
+                fileInputRef={uploadInputRef}
+                onNavigate={navigate}
+                onNewChat={startNewChat}
+                onUpload={handleUpload}
+                onSelectDocument={selectDocument}
+                onDeleteDocument={handleDeleteDocument}
+                onReindexDocument={handleReindexDocument}
+                onLoadMoreDocuments={loadMoreDocuments}
+                onSelectConversation={(conversationId) =>
+                  openConversation(conversationId, { push: true })
+                }
+                onRenameConversation={handleRenameConversation}
+                onDeleteConversation={handleDeleteConversation}
+                onLoadMoreConversations={loadMoreConversations}
+                onSignOut={handleSignOut}
+              />
 
-          <Composer
-            value={input}
-            onChange={setInput}
-            onSend={() => send(input)}
-            onCancel={cancel}
-            streaming={streaming}
-            disabled={loadingConversation || activeDocumentIndexing}
-            placeholder={
-              activeDocumentIndexing
-                ? '正在索引该文档，请稍候…'
-                : '输入消息，询问文档内容…'
-            }
-          />
+              <div className="main-container">
+                {error ? (
+                  <div className="banner banner-error" role="alert">
+                    <span>{error.message}</span>
+                    <button
+                      type="button"
+                      className="icon-button"
+                      aria-label="关闭错误提示"
+                      onClick={() => setError(null)}
+                    >
+                      ×
+                    </button>
+                  </div>
+                ) : null}
+
+                <MessageList
+                  messages={messages}
+                  onRetry={retry}
+                  onUploadClick={() =>
+                    uploadInputRef.current && uploadInputRef.current.click()
+                  }
+                  loading={loadingConversation}
+                  endRef={endRef}
+                />
+
+                <Composer
+                  value={input}
+                  onChange={setInput}
+                  onSend={() => send(input)}
+                  onCancel={cancel}
+                  streaming={streaming}
+                  disabled={loadingConversation || activeDocumentIndexing}
+                  placeholder={
+                    activeDocumentIndexing
+                      ? '正在索引该文档，请稍候…'
+                      : '输入消息，询问文档内容…'
+                  }
+                />
+              </div>
+            </div>
+          )}
         </div>
-      )}
-    </div>
+      </WorkspaceShell>
+
+      <AccountSettingsModal
+        open={settingsOpen}
+        session={session}
+        onClose={() => setSettingsOpen(false)}
+        onSignOut={handleSignOut}
+      />
+    </ErrorBoundary>
   );
 }
 

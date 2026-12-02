@@ -1,6 +1,7 @@
 import React from 'react';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import App from './App';
+import { api } from './auth';
 import { getDocumentStats, listConversations, listDocuments, uploadDocument } from './data';
 
 jest.mock('./chatStream', () => ({ streamAnswer: jest.fn() }));
@@ -36,12 +37,11 @@ const FAILED = {
   error_message: 'PDF 文件解析失败，请确认文件未损坏。',
 };
 
+const SIGNED_IN_USER = { id: 'user-1', email: 'ada@example.com', role: 'member' };
+
 function signIn() {
   window.localStorage.setItem('knowflow.access_token', 'token-123');
-  window.localStorage.setItem(
-    'knowflow.user',
-    JSON.stringify({ id: 'user-1', email: 'ada@example.com', role: 'member' })
-  );
+  window.localStorage.setItem('knowflow.user', JSON.stringify(SIGNED_IN_USER));
 }
 
 async function renderAndUpload() {
@@ -59,8 +59,13 @@ async function renderAndUpload() {
 
 beforeEach(() => {
   jest.clearAllMocks();
+  jest.spyOn(api, 'get').mockImplementation((url) =>
+    String(url).includes('/api/auth/me')
+      ? Promise.resolve({ data: SIGNED_IN_USER })
+      : Promise.reject(new Error(`Unexpected api.get: ${url}`))
+  );
   window.localStorage.clear();
-  window.history.replaceState({}, '', '/');
+  window.history.replaceState({}, '', '/chat');
   listConversations.mockResolvedValue({ conversations: [], total: 0 });
   getDocumentStats.mockResolvedValue({
     total: 1,
@@ -81,6 +86,7 @@ beforeEach(() => {
 
 afterEach(() => {
   window.localStorage.clear();
+  jest.restoreAllMocks();
 });
 
 describe('asynchronous indexing after an upload', () => {

@@ -155,6 +155,186 @@ describe('request authentication', () => {
   });
 });
 
+describe('account settings', () => {
+  function okAdapter(data, capture) {
+    return async (config) => {
+      if (capture) capture(config);
+      return { data, status: 200, statusText: 'OK', headers: {}, config };
+    };
+  }
+
+  it('refreshes the cached user and storage', () => {
+    const auth = freshAuth();
+    auth.saveSession(tokenResponse());
+    const seen = [];
+    auth.subscribeSession((session, reason) => seen.push(reason));
+
+    auth.updateSessionUser({
+      ...tokenResponse().user,
+      preferred_llm_provider: 'deepseek',
+    });
+
+    expect(auth.loadSession().user.preferred_llm_provider).toBe('deepseek');
+    expect(auth.getAccessToken()).toBe('token-123');
+    expect(JSON.parse(window.localStorage.getItem(USER_KEY)).preferred_llm_provider).toBe(
+      'deepseek'
+    );
+    expect(seen).toContain('user-updated');
+  });
+
+  it('does nothing when no session is signed in', () => {
+    const auth = freshAuth();
+
+    expect(auth.updateSessionUser({ ...tokenResponse().user })).toBeNull();
+    expect(window.localStorage.getItem(USER_KEY)).toBeNull();
+  });
+
+  it('fetches the current user from /api/auth/me', async () => {
+    const auth = freshAuth();
+    auth.saveSession(tokenResponse());
+    let captured = null;
+    auth.api.defaults.adapter = okAdapter(
+      { ...tokenResponse().user, preferred_llm_provider: 'gemini' },
+      (config) => {
+        captured = config;
+      }
+    );
+
+    const user = await auth.fetchCurrentUser();
+
+    expect(captured.method).toBe('get');
+    expect(captured.url).toBe('/api/auth/me');
+    expect(readHeader(captured, 'Authorization')).toBe('Bearer token-123');
+    expect(user.preferred_llm_provider).toBe('gemini');
+    expect(auth.loadSession().user.preferred_llm_provider).toBe('gemini');
+  });
+
+  it('does not call /api/auth/me while signed out', async () => {
+    const auth = freshAuth();
+    let called = false;
+    auth.api.defaults.adapter = okAdapter({}, () => {
+      called = true;
+    });
+
+    expect(await auth.fetchCurrentUser()).toBeNull();
+    expect(called).toBe(false);
+  });
+
+  it('persists the default model preference', async () => {
+    const auth = freshAuth();
+    auth.saveSession(tokenResponse());
+    let captured = null;
+    auth.api.defaults.adapter = okAdapter(
+      { ...tokenResponse().user, preferred_llm_provider: 'openai' },
+      (config) => {
+        captured = config;
+      }
+    );
+
+    const user = await auth.updatePreferences('openai');
+
+    expect(captured.method).toBe('patch');
+    expect(captured.url).toBe('/api/auth/preferences');
+    expect(JSON.parse(captured.data)).toEqual({ preferred_llm_provider: 'openai' });
+    expect(user.preferred_llm_provider).toBe('openai');
+    expect(auth.loadSession().user.preferred_llm_provider).toBe('openai');
+  });
+
+  it('can clear the default model preference', async () => {
+    const auth = freshAuth();
+    auth.saveSession(tokenResponse());
+    let captured = null;
+    auth.api.defaults.adapter = okAdapter(
+      { ...tokenResponse().user, preferred_llm_provider: null },
+      (config) => {
+        captured = config;
+      }
+    );
+
+    await auth.updatePreferences(null);
+
+    expect(JSON.parse(captured.data)).toEqual({ preferred_llm_provider: null });
+    expect(auth.loadSession().user.preferred_llm_provider).toBeNull();
+  });
+
+  it('rotates the password and keeps the operator signed in', async () => {
+    const auth = freshAuth();
+    auth.saveSession(tokenResponse());
+    let captured = null;
+    auth.api.defaults.adapter = okAdapter(
+      { ...tokenResponse(), access_token: 'token-456' },
+      (config) => {
+        captured = config;
+      }
+    );
+
+    const session = await auth.changePassword('old-password-123', 'new-password-456');
+
+    expect(captured.method).toBe('post');
+    expect(captured.url).toBe('/api/auth/password');
+    expect(JSON.parse(captured.data)).toEqual({
+      current_password: 'old-password-123',
+      new_password: 'new-password-456',
+    });
+    expect(session.accessToken).toBe('token-456');
+    expect(auth.getAccessToken()).toBe('token-456');
+    expect(window.localStorage.getItem(TOKEN_KEY)).toBe('token-456');
+  });
+});
+
+describe('return-to-url', () => {
+  it('returns the pending URL for the first sign-in and consumes it', () => {
+    const auth = freshAuth();
+    auth.rememberIntendedUrl('/quiz/attempts/att-1?filter=mistakes');
+
+    expect(auth.consumeIntendedUrl('ada@example.com')).toBe(
+      '/quiz/attempts/att-1?filter=mistakes'
+    );
+    expect(auth.consumeIntendedUrl('ada@example.com')).toBe('/');
+  });
+
+  it('returns the pending URL for the same account on a later sign-in', () => {
+    const auth = freshAuth();
+    auth.consumeIntendedUrl('ada@example.com');
+    auth.rememberIntendedUrl('/knowledge?doc=doc-1');
+
+    expect(auth.consumeIntendedUrl('ADA@example.com')).toBe('/knowledge?doc=doc-1');
+  });
+
+  it('falls back to the home path when another account signs in', () => {
+    const auth = freshAuth();
+    auth.consumeIntendedUrl('ada@example.com');
+    auth.rememberIntendedUrl('/chat/conv-1');
+
+    expect(auth.consumeIntendedUrl('bob@example.com')).toBe('/');
+  });
+
+  it('ignores an unsafe remembered URL', () => {
+    const auth = freshAuth();
+    auth.rememberIntendedUrl('/summary?doc=doc-1');
+    auth.rememberIntendedUrl('https://evil.example/chat');
+    auth.rememberIntendedUrl('//evil.example/chat');
+    auth.rememberIntendedUrl('/\\evil.example/chat');
+
+    expect(auth.consumeIntendedUrl('ada@example.com')).toBe('/summary?doc=doc-1');
+  });
+
+  it('starts from the home path when nothing was remembered', () => {
+    const auth = freshAuth();
+
+    expect(auth.consumeIntendedUrl('ada@example.com')).toBe('/');
+  });
+
+  it('resetIntendedUrl forgets both the URL and the last account', () => {
+    const auth = freshAuth();
+    auth.consumeIntendedUrl('ada@example.com');
+    auth.rememberIntendedUrl('/chat/conv-1');
+    auth.resetIntendedUrl();
+
+    expect(auth.consumeIntendedUrl('ada@example.com')).toBe('/');
+  });
+});
+
 describe('error messages', () => {
   it('explains sign-in failures by status', () => {
     const auth = freshAuth();
