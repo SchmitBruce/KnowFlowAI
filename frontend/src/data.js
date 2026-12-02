@@ -47,12 +47,106 @@ export async function getDocumentPreview(documentId, { mode } = {}) {
   return response.data;
 }
 
-export async function generateQuiz({ documentId = null, count = 5, difficulty = 'medium' } = {}) {
-  const response = await api.post(apiUrl('/api/quiz/generate'), {
-    document_id: documentId,
-    count,
-    difficulty,
+function hasOwn(object, key) {
+  return Object.prototype.hasOwnProperty.call(object, key);
+}
+
+/**
+ * Normalize the quiz payload so both the T6 camelCase callers and the older
+ * documentId/count/difficulty callers reach the same snake_case endpoint.
+ */
+function buildQuizPayload(payload = {}) {
+  const body = {};
+  const sourceType = payload.source_type ?? payload.sourceType;
+  const documentId = payload.document_id ?? payload.documentId;
+  const customText = payload.custom_text ?? payload.customText;
+  const questionTypes = payload.question_types ?? payload.questionTypes;
+  const hasTimeLimit =
+    hasOwn(payload, 'time_limit_seconds') || hasOwn(payload, 'timeLimitSeconds');
+  const timeLimit = hasOwn(payload, 'time_limit_seconds')
+    ? payload.time_limit_seconds
+    : payload.timeLimitSeconds;
+
+  if (sourceType !== undefined) body.source_type = sourceType;
+  if (documentId !== undefined) body.document_id = documentId || null;
+  if (customText !== undefined) body.custom_text = customText;
+  if (payload.count !== undefined) body.count = payload.count;
+  if (payload.difficulty !== undefined) body.difficulty = payload.difficulty;
+  if (questionTypes !== undefined) body.question_types = questionTypes;
+  if (hasTimeLimit) body.time_limit_seconds = timeLimit ?? null;
+  if (payload.provider !== undefined) body.provider = payload.provider;
+  const abandonActive = payload.abandon_active ?? payload.abandonActive;
+  if (abandonActive !== undefined) body.abandon_active = Boolean(abandonActive);
+  return body;
+}
+
+export async function generateQuiz(payload = {}) {
+  const response = await api.post(apiUrl('/api/quiz/generate'), buildQuizPayload(payload));
+  return response.data;
+}
+
+export async function listQuizzes() {
+  const response = await api.get(apiUrl('/api/quiz'));
+  return response.data;
+}
+
+export async function deleteQuiz(quizId) {
+  await api.delete(apiUrl(`/api/quiz/${quizId}`));
+}
+
+export async function getQuizStats() {
+  const response = await api.get(apiUrl('/api/quiz/stats'));
+  return response.data;
+}
+
+export async function startQuizAttempt(quizId, { abandonActive = false } = {}) {
+  const response = await api.post(apiUrl(`/api/quiz/${quizId}/attempts`), {
+    abandon_active: Boolean(abandonActive),
   });
+  return response.data;
+}
+
+export async function getActiveQuizAttempt() {
+  const response = await api.get(apiUrl('/api/quiz/attempts/active'));
+  return response.data || null;
+}
+
+export async function getQuizAttempt(attemptId) {
+  const response = await api.get(apiUrl(`/api/quiz/attempts/${attemptId}`));
+  return response.data;
+}
+
+function buildAttemptPatch(payload = {}) {
+  const body = {};
+  if (payload.answers !== undefined) body.answers = payload.answers;
+  const currentIndex = payload.current_index ?? payload.currentIndex;
+  if (currentIndex !== undefined) body.current_index = currentIndex;
+  const visitedIndices = payload.visited_indices ?? payload.visitedIndices;
+  if (visitedIndices !== undefined) body.visited_indices = visitedIndices;
+  const activeSeconds = payload.active_seconds ?? payload.activeSeconds;
+  if (activeSeconds !== undefined) body.active_seconds = activeSeconds;
+  return body;
+}
+
+export async function patchQuizAttempt(attemptId, payload = {}) {
+  const response = await api.patch(
+    apiUrl(`/api/quiz/attempts/${attemptId}`),
+    buildAttemptPatch(payload)
+  );
+  return response.data;
+}
+
+export async function submitQuizAttempt(attemptId, payload = {}) {
+  const body = { reason: payload.reason || 'manual' };
+  if (payload.answers !== undefined) body.answers = payload.answers;
+  const activeSeconds = payload.active_seconds ?? payload.activeSeconds;
+  if (activeSeconds !== undefined) body.active_seconds = activeSeconds;
+  const response = await api.post(apiUrl(`/api/quiz/attempts/${attemptId}/submit`), body);
+  return response.data;
+}
+
+export async function abandonQuizAttempt(attemptId) {
+  const response = await api.post(apiUrl(`/api/quiz/attempts/${attemptId}/abandon`));
   return response.data;
 }
 

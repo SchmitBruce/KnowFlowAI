@@ -3,11 +3,14 @@ import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import App from './App';
 import { api } from './auth';
 import {
+  getActiveQuizAttempt,
   getChatModels,
   getConversation,
   getDocumentStats,
+  getQuizStats,
   listConversations,
   listDocuments,
+  listQuizzes,
 } from './data';
 
 jest.mock('./chatStream', () => ({ streamAnswer: jest.fn() }));
@@ -46,6 +49,15 @@ jest.mock('./data', () => ({
   getDocumentPreview: jest.fn(),
   generateQuiz: jest.fn(),
   getChatModels: jest.fn(),
+  listQuizzes: jest.fn(),
+  getQuizStats: jest.fn(),
+  getActiveQuizAttempt: jest.fn(),
+  getQuizAttempt: jest.fn(),
+  patchQuizAttempt: jest.fn(),
+  submitQuizAttempt: jest.fn(),
+  abandonQuizAttempt: jest.fn(),
+  startQuizAttempt: jest.fn(),
+  deleteQuiz: jest.fn(),
 }));
 
 const DOCUMENT = {
@@ -132,6 +144,16 @@ beforeEach(() => {
     total_chunks: 2,
     by_type: { pdf: 1 },
   });
+  listQuizzes.mockResolvedValue({ quizzes: [], total: 0 });
+  getQuizStats.mockResolvedValue({
+    total_quizzes: 0,
+    completed_quizzes: 0,
+    completion_rate: 0,
+    average_best_score: null,
+    total_duration_seconds: 0,
+    difficulty_distribution: { easy: 0, medium: 0, hard: 0 },
+  });
+  getActiveQuizAttempt.mockResolvedValue(null);
   getConversation.mockResolvedValue({
     ...CONVERSATION,
     messages: [
@@ -338,7 +360,7 @@ describe('App top-level views', () => {
 
     await renderApp();
 
-    expect(await screen.findByRole('heading', { name: '智能出题' })).toBeInTheDocument();
+    expect(await screen.findByRole('heading', { name: '学习测验' })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: '开始出题' })).toBeInTheDocument();
   });
 

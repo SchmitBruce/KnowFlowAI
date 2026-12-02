@@ -6,6 +6,19 @@ from pydantic import BaseModel, Field, field_validator, model_validator
 # Providers a user may pin as their default generation model.
 LlmProviderName = Literal["deepseek", "gemini", "openai"]
 
+# Quiz vocabulary shared by generation, attempt and review payloads (T6).
+QuizQuestionType = Literal["single_choice", "multiple_choice", "true_false"]
+QuizSourceType = Literal["knowledge_base", "document", "custom_text"]
+QuizAttemptStatus = Literal["in_progress", "completed", "abandoned"]
+QuizDifficulty = Literal["easy", "medium", "hard"]
+QuizVerdict = Literal["correct", "partial", "wrong", "unanswered"]
+
+DEFAULT_QUIZ_QUESTION_TYPES: tuple[QuizQuestionType, ...] = (
+    "single_choice",
+    "multiple_choice",
+    "true_false",
+)
+
 
 class RegisterRequest(BaseModel):
     email: str = Field(min_length=3, max_length=320)
@@ -327,16 +340,8 @@ class DocumentPreviewResponse(BaseModel):
     has_page_numbers: bool = True
 
 
-class QuizGenerateRequest(BaseModel):
-    """Ask for a quiz built from one document or the whole knowledge base."""
-
-    document_id: str | None = None
-    count: int = Field(default=5, ge=1, le=20)
-    difficulty: Literal["easy", "medium", "hard"] = "medium"
-
-
 class QuizQuestion(BaseModel):
-    """One multiple-choice question with exactly four options."""
+    """Legacy single-choice question shape kept for ``QuizResponse``."""
 
     question: str = Field(min_length=1)
     options: list[str] = Field(min_length=4, max_length=4)
@@ -367,3 +372,209 @@ class QuizResponse(BaseModel):
     source_documents: list[str] = Field(default_factory=list)
     generated_by: Literal["llm", "fallback"] = "fallback"
     message: str = ""
+
+
+class QuizGenerateRequest(BaseModel):
+    """Ask for a persistent quiz built from one of three sources.
+
+    ``source_type`` is optional so older callers that only send
+    ``document_id`` keep working: a supplied document id means a single-document
+    quiz, otherwise the whole ready knowledge base is used.
+    """
+
+    source_type: QuizSourceType | None = None
+    document_id: str | None = None
+    custom_text: str | None = None
+    count: int = Field(default=5, ge=1, le=20)
+    difficulty: Literal["easy", "medium", "hard"] = "medium"
+    question_types: list[QuizQuestionType] = Field(
+        default_factory=lambda: list(DEFAULT_QUIZ_QUESTION_TYPES)
+    )
+    time_limit_seconds: int | None = Field(default=None, ge=60, le=7200)
+    provider: LlmProviderName | None = None
+    abandon_active: bool = False
+
+    @field_validator("custom_text")
+    @classmethod
+    def normalize_custom_text(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        stripped = value.strip()
+        if not 50 <= len(stripped) <= 20_000:
+            raise ValueError("自定义文本需为 50 到 20000 个字符。")
+        return stripped
+
+    @field_validator("question_types")
+    @classmethod
+    def normalize_question_types(
+        cls, value: list[QuizQuestionType]
+    ) -> list[QuizQuestionType]:
+        if not value:
+            raise ValueError("至少选择一种题型。")
+        return list(dict.fromkeys(value))
+
+    @model_validator(mode="after")
+    def resolve_source(self) -> "QuizGenerateRequest":
+        if self.source_type is None:
+            if self.document_id is not None:
+                self.source_type = "document"
+            elif self.custom_text is not None:
+                self.source_type = "custom_text"
+            else:
+                self.source_type = "knowledge_base"
+
+        if self.source_type == "document":
+            if not self.document_id:
+                raise ValueError("单文档出题需要 document_id。")
+            if self.custom_text is not None:
+                raise ValueError("单文档出题不能同时提供 custom_text。")
+        elif self.source_type == "custom_text":
+            if self.custom_text is None:
+                raise ValueError("自定义文本出题需要 custom_text。")
+            if self.document_id is not None:
+                raise ValueError("自定义文本出题不能同时提供 document_id。")
+        else:
+            if self.document_id is not None:
+                raise ValueError("全库出题不能提供 document_id。")
+            if self.custom_text is not None:
+                raise ValueError("全库出题不能提供 custom_text。")
+        return self
+
+
+class QuizQuestionCitation(BaseModel):
+    """Snapshot of the source passage behind one question."""
+
+    document_id: str | None = None
+    document_name: str
+    page: int | None = None
+    chunk_index: int | None = None
+    text_snippet: str = ""
+
+
+class QuizTakingQuestion(BaseModel):
+    """Question shown while an attempt is in progress.
+
+    Deliberately excludes ``answer_indices``, ``explanation`` and ``citation``
+    so the answer sheet cannot be read from the network payload.
+    """
+
+    question_type: QuizQuestionType
+    question: str
+    options: list[str] = Field(default_factory=list)
+
+
+class QuizReviewQuestion(QuizTakingQuestion):
+    """Question shown after grading, with the correct answer and feedback."""
+
+    answer_indices: list[int] = Field(default_factory=list)
+    explanation: str = ""
+    citation: QuizQuestionCitation | None = None
+    user_indices: list[int] = Field(default_factory=list)
+    verdict: QuizVerdict = "wrong"
+    earned_points: float = 0.0
+
+
+class QuizAttemptSummary(BaseModel):
+    """Compact completed-attempt row for quiz history."""
+
+    id: str
+    status: QuizAttemptStatus
+    submitted_reason: Literal["manual", "timeout"] | None = None
+    started_at: datetime
+    completed_at: datetime | None = None
+    duration_seconds: int = 0
+    score_percent: int | None = None
+    correct_count: int = 0
+    partial_count: int = 0
+    wrong_count: int = 0
+
+
+class QuizSummaryResponse(BaseModel):
+    """Quiz metadata plus its completed attempts."""
+
+    id: str
+    title: str
+    source_type: QuizSourceType
+    source_label: str
+    document_id: str | None = None
+    difficulty: Literal["easy", "medium", "hard"]
+    question_types: list[QuizQuestionType] = Field(default_factory=list)
+    question_count: int = 0
+    time_limit_seconds: int | None = None
+    generated_by: Literal["llm", "fallback"] = "fallback"
+    provider_model: str | None = None
+    created_at: datetime
+    attempts: list[QuizAttemptSummary] = Field(default_factory=list)
+
+
+class QuizListResponse(BaseModel):
+    quizzes: list[QuizSummaryResponse] = Field(default_factory=list)
+    total: int = 0
+
+
+class QuizAttemptResponse(BaseModel):
+    """One attempt. Answers are only present for completed attempts."""
+
+    id: str
+    quiz_id: str
+    quiz_title: str
+    source_type: QuizSourceType
+    source_label: str
+    document_id: str | None = None
+    status: QuizAttemptStatus
+    submitted_reason: Literal["manual", "timeout"] | None = None
+    started_at: datetime
+    expires_at: datetime | None = None
+    completed_at: datetime | None = None
+    duration_seconds: int = 0
+    current_index: int = 0
+    visited_indices: list[int] = Field(default_factory=list)
+    answers: list[list[int]] = Field(default_factory=list)
+    question_count: int = 0
+    time_limit_seconds: int | None = None
+    score_percent: int | None = None
+    correct_count: int = 0
+    partial_count: int = 0
+    wrong_count: int = 0
+    questions: list[QuizTakingQuestion] = Field(default_factory=list)
+    review_questions: list[QuizReviewQuestion] | None = None
+
+
+class QuizGenerateResponse(BaseModel):
+    """A freshly generated quiz together with its first attempt."""
+
+    quiz: QuizSummaryResponse
+    attempt: QuizAttemptResponse
+    # Compatibility with the pre-persistence quiz payload.
+    questions: list[QuizTakingQuestion] = Field(default_factory=list)
+    source_documents: list[str] = Field(default_factory=list)
+    generated_by: Literal["llm", "fallback"] = "fallback"
+    message: str = ""
+
+
+class QuizAttemptPatchRequest(BaseModel):
+    """Draft sync while an attempt is in progress."""
+
+    answers: list[list[int]] | None = None
+    current_index: int | None = Field(default=None, ge=0)
+    visited_indices: list[int] | None = None
+    active_seconds: int | None = Field(default=None, ge=0)
+
+
+class QuizAttemptSubmitRequest(BaseModel):
+    """Final answers and the reason this attempt is being submitted."""
+
+    reason: Literal["manual", "timeout"] = "manual"
+    answers: list[list[int]] | None = None
+    active_seconds: int | None = Field(default=None, ge=0)
+
+
+class QuizStatsResponse(BaseModel):
+    """Real learning-dashboard counters, all derived from stored rows."""
+
+    total_quizzes: int = 0
+    completed_quizzes: int = 0
+    completion_rate: float = 0.0
+    average_best_score: float | None = None
+    total_duration_seconds: int = 0
+    difficulty_distribution: dict[str, int] = Field(default_factory=dict)

@@ -218,6 +218,11 @@ function App() {
   const [activeConversationId, setActiveConversationId] = useState(
     initialRoute.conversationId
   );
+  // Quiz owns two URL pieces: the attempt deep link and the review filter.
+  // Keeping them in App makes back/forward and sidebar navigation agree with
+  // the address bar even though QuizView renders the detail itself.
+  const [quizAttemptId, setQuizAttemptId] = useState(initialRoute.attemptId);
+  const [quizFilter, setQuizFilter] = useState(initialRoute.filter);
   const [view, setView] = useState(
     initialRoute.view === 'unknown' ? 'home' : initialRoute.view
   );
@@ -335,6 +340,8 @@ function App() {
         setIndexPollAttempts(0);
         setActiveConversationId(null);
         setActiveDocumentId(null);
+        setQuizAttemptId(null);
+        setQuizFilter(null);
         setError(null);
         setSettingsOpen(false);
         setReaderOpen(false);
@@ -701,6 +708,8 @@ function App() {
       setRouteNotice('');
       setView(route.view);
       setActiveDocumentId(route.documentId);
+      setQuizAttemptId(route.attemptId);
+      setQuizFilter(route.filter);
       if (route.view !== 'chat') return;
       if (!route.conversationId) {
         setActiveConversationId(null);
@@ -714,8 +723,10 @@ function App() {
   }, [accessToken, activeConversationId, openConversation]);
 
   const navigate = useCallback(
-    (nextView) => {
-      if (nextView === view) return;
+    (nextView, options = {}) => {
+      // Quiz has internal routes (/quiz/attempts/{id}?filter=); other views
+      // only move between modules, so a same-view click there is a no-op.
+      if (nextView === view && nextView !== 'quiz') return;
       // 文档总结的脏草稿必须拦在模块切换之前；其他视图没有这份状态。
       if (view === 'summary' && summaryDirty) {
         if (
@@ -725,15 +736,30 @@ function App() {
         }
         setSummaryDirty(false);
       }
+
+      let url;
+      if (nextView === 'quiz') {
+        const nextAttemptId = options.attemptId ?? null;
+        const nextFilter = options.filter ?? null;
+        setQuizAttemptId(nextAttemptId);
+        setQuizFilter(nextFilter);
+        url = buildViewUrl('quiz', {
+          attemptId: nextAttemptId,
+          filter: nextFilter,
+          documentId: nextAttemptId ? null : activeDocumentId,
+        });
+      } else {
+        url = buildViewUrl(nextView, {
+          documentId: activeDocumentId,
+          conversationId: activeConversationId,
+        });
+      }
+
       setView(nextView);
       setError(null);
       setRouteNotice('');
-      pushLocation(
-        buildViewUrl(nextView, {
-          documentId: activeDocumentId,
-          conversationId: activeConversationId,
-        })
-      );
+      if (options.replace) replaceLocation(url);
+      else pushLocation(url);
     },
     [view, activeDocumentId, activeConversationId, summaryDirty]
   );
@@ -959,6 +985,8 @@ function App() {
     setView(nextView);
     setActiveDocumentId(route.documentId);
     setActiveConversationId(nextView === 'chat' ? route.conversationId : null);
+    setQuizAttemptId(route.attemptId);
+    setQuizFilter(route.filter);
     // 让首屏数据加载接手登录前暂存的深链。
     restoreTargetRef.current = {
       conversationId: route.conversationId,
@@ -1167,7 +1195,15 @@ function App() {
           {view === 'knowledge' ? (
             <KnowledgeView onDocumentsChanged={refreshDocuments} />
           ) : view === 'quiz' ? (
-            <QuizView />
+            <QuizView
+              documents={documents}
+              initialDocumentId={activeDocumentId}
+              attemptId={quizAttemptId}
+              initialFilter={quizFilter}
+              preferredProvider={preferredProvider}
+              onDocumentsChanged={refreshDocuments}
+              onNavigate={navigate}
+            />
           ) : view === 'home' ? (
             <HomePlaceholder onNavigate={navigate} />
           ) : view === 'summary' ? (

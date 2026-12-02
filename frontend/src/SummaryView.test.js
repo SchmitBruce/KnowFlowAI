@@ -191,7 +191,7 @@ afterEach(() => {
 });
 
 describe('SummaryView', () => {
-  it('streams a summary draft and saves the edited result', async () => {
+  it('生成流式草稿并在编辑后保存', async () => {
     mockStream();
     const { onDirtyChange, onDocumentsChanged } = await renderView();
 
@@ -220,7 +220,7 @@ describe('SummaryView', () => {
     expect(onDocumentsChanged).toHaveBeenCalled();
   });
 
-  it('shows the offline fallback banner and the sampled coverage notice', async () => {
+  it('展示离线兜底横幅与抽样覆盖提示', async () => {
     getChatModels.mockResolvedValue({
       default_provider: null,
       offline_mode: true,
@@ -236,7 +236,7 @@ describe('SummaryView', () => {
     expect(screen.getAllByText('离线检索模式').length).toBeGreaterThan(0);
   });
 
-  it('clears a saved summary only after confirmation', async () => {
+  it('仅在确认后清空已保存总结', async () => {
     const { onDocumentsChanged } = await renderView({ initialDocumentId: 'doc-2' });
 
     expect(await screen.findByText('已保存')).toBeInTheDocument();
@@ -249,7 +249,7 @@ describe('SummaryView', () => {
     expect(onDocumentsChanged).toHaveBeenCalled();
   });
 
-  it('adds a selected passage as an insight and jumps to its page', async () => {
+  it('把选中段落添加为核心洞察并跳转页码', async () => {
     await renderView();
 
     fireEvent.click(screen.getByRole('button', { name: '添加为核心洞察' }));
@@ -262,7 +262,7 @@ describe('SummaryView', () => {
     expect(await screen.findByTestId('jump-page')).toHaveTextContent('2');
   });
 
-  it('blocks document switching while the draft is dirty and warns before unload', async () => {
+  it('草稿未保存时拦截切换文档并在离开页面前警告', async () => {
     mockStream();
     const { onDocumentChange, onDirtyChange } = await renderView();
 
@@ -291,7 +291,53 @@ describe('SummaryView', () => {
     expect(await screen.findByText('已保存内容')).toBeInTheDocument();
   });
 
-  it('exports the unsaved draft as Markdown named after the original file', async () => {
+  it('覆盖未保存草稿重新生成前请求确认', async () => {
+    mockStream();
+    await renderView();
+
+    fireEvent.click(screen.getByRole('button', { name: '生成全文总结与核心洞察' }));
+    await screen.findByText('生成内容');
+
+    window.confirm.mockReturnValueOnce(false);
+    fireEvent.click(screen.getByRole('button', { name: '重新生成' }));
+    expect(window.confirm).toHaveBeenCalled();
+    expect(streamDocumentSummary).toHaveBeenCalledTimes(1);
+
+    window.confirm.mockReturnValueOnce(true);
+    fireEvent.click(screen.getByRole('button', { name: '重新生成' }));
+    await waitFor(() => expect(streamDocumentSummary).toHaveBeenCalledTimes(2));
+  });
+
+  it('停止生成但保留已流出的草稿', async () => {
+    streamDocumentSummary.mockImplementation(
+      ({ signal, onStart, onToken }) =>
+        new Promise((resolve, reject) => {
+          onStart({
+            document_id: 'doc-1',
+            coverage: { included_chunks: 1, total_chunks: 1, complete: true },
+            offline_fallback: false,
+          });
+          onToken('已流出的草稿');
+          const abort = () => {
+            const abortError = new Error('aborted');
+            abortError.name = 'AbortError';
+            reject(abortError);
+          };
+          if (signal.aborted) abort();
+          else signal.addEventListener('abort', abort);
+        })
+    );
+    await renderView();
+
+    fireEvent.click(screen.getByRole('button', { name: '生成全文总结与核心洞察' }));
+    expect(await screen.findByText('已流出的草稿')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: '停止生成' }));
+    await waitFor(() => expect(screen.queryByText('正在生成…')).not.toBeInTheDocument());
+    expect(screen.getByText('已流出的草稿')).toBeInTheDocument();
+  });
+
+  it('按原文件名导出未保存草稿为 Markdown', async () => {
     mockStream();
     await renderView();
 
@@ -307,7 +353,7 @@ describe('SummaryView', () => {
     expect(window.URL.revokeObjectURL).toHaveBeenCalledWith('blob:mock');
   });
 
-  it('builds a fixed Markdown document with classification, tags and status', () => {
+  it('生成包含分类、标签与状态的固定 Markdown 文档', () => {
     const markdown = buildSummaryMarkdown({
       filename: '政策文件.pdf',
       category: '课程讲义',

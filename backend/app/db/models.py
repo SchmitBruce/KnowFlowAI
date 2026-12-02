@@ -210,6 +210,93 @@ class Conversation(Base):
     )
 
 
+class Quiz(Base):
+    """One generated quiz and the question snapshot shown to the user.
+
+    ``questions_json`` stores every answer, explanation and citation so a
+    completed attempt can still be reviewed after the source document is
+    deleted (``document_id`` is ``ON DELETE SET NULL``). ``source_excerpt``
+    only keeps the first 300 characters of custom text; custom quizzes are not
+    added to the knowledge base.
+    """
+
+    __tablename__ = "quizzes"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=generate_uuid)
+    owner_id: Mapped[str] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    title: Mapped[str] = mapped_column(String(120), nullable=False)
+    source_type: Mapped[str] = mapped_column(String(24), nullable=False)
+    document_id: Mapped[str | None] = mapped_column(
+        ForeignKey("documents.id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
+    )
+    source_label: Mapped[str] = mapped_column(String(256), nullable=False)
+    source_excerpt: Mapped[str | None] = mapped_column(Text, nullable=True)
+    difficulty: Mapped[str] = mapped_column(String(16), nullable=False)
+    question_types_json: Mapped[str] = mapped_column(Text, default="[]", nullable=False)
+    question_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    time_limit_seconds: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    questions_json: Mapped[str] = mapped_column(Text, default="[]", nullable=False)
+    generated_by: Mapped[str] = mapped_column(String(16), nullable=False)
+    provider_model: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utc_now, nullable=False
+    )
+    attempts: Mapped[list[QuizAttempt]] = relationship(
+        back_populates="quiz",
+        cascade="all, delete-orphan",
+        passive_deletes=True,
+        order_by="QuizAttempt.started_at",
+    )
+
+
+class QuizAttempt(Base):
+    """One sitting of a quiz, including drafts and the final grading snapshot."""
+
+    __tablename__ = "quiz_attempts"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=generate_uuid)
+    quiz_id: Mapped[str] = mapped_column(
+        ForeignKey("quizzes.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    owner_id: Mapped[str] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    status: Mapped[str] = mapped_column(String(16), default="in_progress", nullable=False)
+    submitted_reason: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    started_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utc_now, nullable=False
+    )
+    expires_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    completed_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    # While in progress this holds the latest ``active_seconds`` draft.
+    duration_seconds: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    current_index: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    visited_indices_json: Mapped[str] = mapped_column(
+        Text, default="[0]", nullable=False
+    )
+    answers_json: Mapped[str] = mapped_column(Text, default="[]", nullable=False)
+    grading_json: Mapped[str | None] = mapped_column(Text, nullable=True)
+    score_percent: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    correct_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    partial_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    wrong_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    quiz: Mapped[Quiz] = relationship(back_populates="attempts")
+
+
 class ChatMessage(Base):
     """One user or assistant message in a conversation."""
 

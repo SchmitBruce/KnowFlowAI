@@ -498,12 +498,20 @@ Answer based on the document content. State clearly when the answer is not prese
             result.provider_model = "offline"
         return self._offline_answer(context_chunks)
 
-    def _batch_generator_for(self, provider: str) -> Callable[[str], str | None]:
-        return {
-            "deepseek": self._generate_with_deepseek,
-            "gemini": self._generate_with_gemini,
-            "openai": self._generate_with_openai,
-        }[provider]
+    def _batch_generator_for(
+        self, provider: str, temperature: float | None = None
+    ) -> Callable[[str], str | None]:
+        if provider == "deepseek":
+            if temperature is None:
+                return self._generate_with_deepseek
+            return lambda text: self._generate_with_deepseek(text, temperature)
+        if provider == "gemini":
+            if temperature is None:
+                return self._generate_with_gemini
+            return lambda text: self._generate_with_gemini(text, temperature)
+        if temperature is None:
+            return self._generate_with_openai
+        return lambda text: self._generate_with_openai(text, temperature)
 
     def _batch_generators(
         self, temperature: float | None = None
@@ -533,18 +541,40 @@ Answer based on the document content. State clearly when the answer is not prese
             if name in available
         ]
 
-    def complete(self, prompt: str, *, temperature: float | None = None) -> str | None:
+    def complete(
+        self,
+        prompt: str,
+        *,
+        temperature: float | None = None,
+        provider: str | None = None,
+        result: GenerationResult | None = None,
+    ) -> str | None:
         """Run one raw completion through the configured providers.
 
         Unlike ``generate_response`` this builds no document prompt: the caller
-        (quiz generation) already composed one. Returns ``None`` when every
-        provider is unconfigured or fails, so the caller can fall back instead
-        of surfacing a half-answer.
+        (quiz generation) already composed one. With an explicit ``provider`` a
+        missing key raises ``ProviderUnavailableError`` and an empty/failed call
+        raises ``ProviderGenerationError``; no other provider is tried. Without
+        one, ``None`` is returned when every provider is unconfigured or fails,
+        so the caller can decide whether an offline fallback is legitimate.
         """
-        for _, generate in self._batch_generators(temperature):
+        if provider is not None:
+            self._require_provider(provider)
+            response = self._batch_generator_for(provider, temperature)(prompt)
+            if not response:
+                raise ProviderGenerationError(provider)
+            if result is not None:
+                result.provider_model = self._provider_model(provider)
+            return response
+
+        for name, generate in self._batch_generators(temperature):
             response = generate(prompt)
             if response:
+                if result is not None:
+                    result.provider_model = self._provider_model(name)
                 return response
+        if result is not None:
+            result.provider_model = "offline"
         return None
 
     def _stream_providers(self) -> list[tuple[str, Callable[[str], Iterator[str]]]]:
