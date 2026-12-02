@@ -53,8 +53,17 @@ DOCUMENT_PREVIEW_NOT_READY_DETAIL = "文档尚未完成索引，暂时无法预�
 DOCUMENT_FILE_MISSING_DETAIL = "原始文件已丢失，请重新上传。"
 UPLOAD_ACCEPTED_MESSAGE = "文档已接收，正在后台建立索引。"
 # A preview is a reading aid, not a download: cap the payload so opening a
-# 300-page PDF does not ship megabytes to the browser.
+# 300-page PDF does not ship megabytes to the browser. ``mode=reader`` opts out
+# of the cap and of blank-page skipping so the returned pages line up with the
+# real page numbers.
 PREVIEW_MAX_CHARS = 20_000
+# Suffixes the parser registry resolves to a previewable document type. The
+# parser has already accepted the file, so the lookup cannot miss.
+PREVIEW_FILE_TYPES: dict[str, Literal["pdf", "docx", "pptx"]] = {
+    ".pdf": "pdf",
+    ".docx": "docx",
+    ".pptx": "pptx",
+}
 
 
 @dataclass(frozen=True)
@@ -412,10 +421,16 @@ def get_document_file(
 @router.get("/{document_id}/preview", response_model=DocumentPreviewResponse)
 def preview_document(
     document_id: str,
+    mode: Literal["preview", "reader"] = Query(default="preview"),
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ) -> DocumentPreviewResponse:
-    """Return the extracted text of the first pages of one document.
+    """Return the extracted text of one document.
+
+    ``mode=preview`` (the default) is the original reading aid: the first pages
+    only, capped at ``PREVIEW_MAX_CHARS``, blank pages skipped.
+    ``mode=reader`` returns every page with blanks preserved so the consumer can
+    index pages by their real page number.
 
     The parser runs on demand instead of being cached: a preview is an explicit
     user action, and the file on disk is the same one the indexer read, so the
@@ -442,28 +457,41 @@ def preview_document(
         logger.exception("document preview failed", extra={"document_id": document.id})
         raise HTTPException(status_code=500, detail=UPLOAD_ERROR_DETAIL) from None
 
-    pages: list[DocumentPreviewPage] = []
-    remaining = PREVIEW_MAX_CHARS
-    truncated = False
-    for page in parsed.pages:
-        if not page.text.strip():
-            continue
-        if remaining <= 0:
-            truncated = True
-            break
-        text = page.text
-        if len(text) > remaining:
-            text = f"{text[:remaining].rstrip()}…"
-            truncated = True
-        pages.append(DocumentPreviewPage(page_number=page.page_number, text=text))
-        remaining -= len(text)
+    file_type = PREVIEW_FILE_TYPES[Path(document.original_filename).suffix.lower()]
+
+    if mode == "reader":
+        # Every page, blanks included: the reader addresses pages 1..page_count
+        # and a skipped blank page would shift every later page number.
+        pages = [
+            DocumentPreviewPage(page_number=page.page_number, text=page.text)
+            for page in parsed.pages
+        ]
+        truncated = False
+    else:
+        pages = []
+        remaining = PREVIEW_MAX_CHARS
+        truncated = False
+        for page in parsed.pages:
+            if not page.text.strip():
+                continue
+            if remaining <= 0:
+                truncated = True
+                break
+            text = page.text
+            if len(text) > remaining:
+                text = f"{text[:remaining].rstrip()}…"
+                truncated = True
+            pages.append(DocumentPreviewPage(page_number=page.page_number, text=text))
+            remaining -= len(text)
 
     return DocumentPreviewResponse(
         document_id=document.id,
         filename=document.original_filename,
+        file_type=file_type,
         page_count=parsed.page_count,
         pages=pages,
         truncated=truncated,
+        has_page_numbers=parsed.has_page_numbers,
     )
 
 

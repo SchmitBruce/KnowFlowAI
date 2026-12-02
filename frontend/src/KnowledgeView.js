@@ -229,9 +229,12 @@ function KnowledgeView({ onDocumentsChanged }) {
         // leaving the list stuck on a filter that can never match again.
         const categoryNames = normalized.categories.map((item) => item.name);
         const tagNames = new Set(normalized.tags.map((item) => item.name));
+        // Built-in recommended categories are always selectable, so only a
+        // non-default category that vanished from the aggregate is stale.
         const invalidCategory =
           activeFilters.category !== '' &&
           activeFilters.category !== UNCATEGORIZED &&
+          !DEFAULT_CATEGORIES.includes(activeFilters.category) &&
           !categoryNames.includes(activeFilters.category);
         const remainingTags = activeFilters.tags.filter((tag) => tagNames.has(tag));
         const tagsChanged = remainingTags.length !== activeFilters.tags.length;
@@ -343,12 +346,13 @@ function KnowledgeView({ onDocumentsChanged }) {
 
   const totalPages = Math.max(1, Math.ceil(total / PAGE_SIZE));
 
-  const categoryOptions = useMemo(() => {
+  const categoryChoices = useMemo(() => {
+    const counts = new Map((stats.categories || []).map((item) => [item.name, item.count]));
     const names = [...DEFAULT_CATEGORIES];
     (stats.categories || []).forEach((item) => {
       if (!names.includes(item.name)) names.push(item.name);
     });
-    return names;
+    return names.map((name) => ({ name, count: counts.get(name) || 0 }));
   }, [stats.categories]);
 
   // ---- actions ----------------------------------------------------------
@@ -576,9 +580,9 @@ function KnowledgeView({ onDocumentsChanged }) {
         >
           <option value="">全部分类</option>
           <option value={UNCATEGORIZED}>未分类</option>
-          {stats.categories.map((item) => (
+          {categoryChoices.map((item) => (
             <option key={item.name} value={item.name}>
-              {item.name}（{item.count}）
+              {item.count > 0 ? `${item.name}（${item.count}）` : item.name}
             </option>
           ))}
         </select>
@@ -680,8 +684,8 @@ function KnowledgeView({ onDocumentsChanged }) {
       ) : null}
 
       <datalist id="knowledge-category-options">
-        {categoryOptions.map((name) => (
-          <option key={name} value={name} />
+        {categoryChoices.map((item) => (
+          <option key={item.name} value={item.name} />
         ))}
       </datalist>
 

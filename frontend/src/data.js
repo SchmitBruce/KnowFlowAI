@@ -39,8 +39,11 @@ export async function getDocumentStats() {
   return response.data;
 }
 
-export async function getDocumentPreview(documentId) {
-  const response = await api.get(apiUrl(`/api/documents/${documentId}/preview`));
+export async function getDocumentPreview(documentId, { mode } = {}) {
+  // Reader mode asks the backend for every page without the preview character
+  // cap; the default call stays argument-free for the existing preview drawer.
+  const config = mode ? { params: { mode } } : undefined;
+  const response = await api.get(apiUrl(`/api/documents/${documentId}/preview`), config);
   return response.data;
 }
 
@@ -109,7 +112,7 @@ export async function downloadDocumentFile(documentId, filename) {
     try {
       const body = await response.json();
       if (body && typeof body.detail === 'string') detail = body.detail;
-    } catch (error) {
+    } catch {
       detail = '';
     }
     throw new Error(detail || `下载失败（${response.status}）。`);

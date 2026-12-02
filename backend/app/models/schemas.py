@@ -232,13 +232,22 @@ class DocumentPreviewPage(BaseModel):
 
 
 class DocumentPreviewResponse(BaseModel):
-    """Extracted text for the first pages of one document."""
+    """Extracted text for one document.
+
+    ``mode="preview"`` returns only the leading pages, capped at
+    ``PREVIEW_MAX_CHARS``. ``mode="reader"`` returns every page, blanks
+    included, so the reader can address pages ``1..page_count`` directly.
+    ``has_page_numbers`` mirrors the parser: a streamed DOCX without explicit
+    page breaks has none, so the reader must not promise page navigation.
+    """
 
     document_id: str
     filename: str
+    file_type: Literal["pdf", "docx", "pptx"]
     page_count: int
     pages: list[DocumentPreviewPage] = Field(default_factory=list)
     truncated: bool = False
+    has_page_numbers: bool = True
 
 
 class QuizGenerateRequest(BaseModel):
@@ -281,4 +290,3 @@ class QuizResponse(BaseModel):
     source_documents: list[str] = Field(default_factory=list)
     generated_by: Literal["llm", "fallback"] = "fallback"
     message: str = ""
-
