@@ -578,3 +578,44 @@ class QuizStatsResponse(BaseModel):
     average_best_score: float | None = None
     total_duration_seconds: int = 0
     difficulty_distribution: dict[str, int] = Field(default_factory=dict)
+
+
+class WorkspaceMetricsResponse(BaseModel):
+    """Home-dashboard counters, sharing the knowledge-base/quiz definitions."""
+
+    document_total: int = 0
+    document_ready: int = 0
+    conversation_total: int = 0
+    summarized_total: int = 0
+    completed_quiz_count: int = 0
+    completed_attempt_count: int = 0
+
+
+class WorkspaceHealthResponse(BaseModel):
+    """Knowledge health ring. ``health_percent`` is null for an empty library."""
+
+    total: int = 0
+    ready: int = 0
+    processing: int = 0
+    failed: int = 0
+    health_percent: int | None = None
+
+
+class WorkspaceReviewAttemptItem(BaseModel):
+    """The latest completed attempt of one quiz that still has mistakes."""
+
+    attempt_id: str
+    quiz_id: str
+    quiz_title: str
+    score_percent: int
+    mistake_count: int
+    completed_at: datetime
+
+
+class WorkspaceOverviewResponse(BaseModel):
+    """Everything the home page renders, read in one atomic session."""
+
+    metrics: WorkspaceMetricsResponse
+    health: WorkspaceHealthResponse
+    recent_documents: list[DocumentResponse] = Field(default_factory=list)
+    review_attempts: list[WorkspaceReviewAttemptItem] = Field(default_factory=list)

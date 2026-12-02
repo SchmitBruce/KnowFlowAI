@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import './App.css';
 import AuthPanel from './AuthPanel';
 import Composer from './Composer';
+import HomeView from './HomeView';
 import KnowledgeView from './KnowledgeView';
 import MessageList from './MessageList';
 import QuizView from './QuizView';
@@ -54,30 +55,6 @@ const ALLOWED_EXTENSIONS = ['.pdf', '.docx', '.pptx'];
 const INDEX_POLL_INTERVAL_MS = 1500;
 const INDEX_POLL_MAX_ATTEMPTS = 120;
 const UNKNOWN_PATH_NOTICE = '未找到对应页面，已返回工作空间首页';
-
-// T1 只落地壳体与路由；首页枢纽（T7）和文档总结（T5）先用干净的过渡面板占位。
-function HomePlaceholder({ onNavigate }) {
-  return (
-    <div className="page-container module-page">
-      <section className="module-placeholder" aria-labelledby="home-preview-heading">
-        <p className="placeholder-kicker">工作空间首页</p>
-        <h1 id="home-preview-heading">向你的知识库提问，从这里开始</h1>
-        <p>
-          首页枢纽将汇总文档健康度、最近文档与错题巩固（T7）。现在可以先进入知识库
-          上传文档，或直接开始 AI 对话。
-        </p>
-        <div className="placeholder-actions">
-          <button type="button" className="primary-button" onClick={() => onNavigate('knowledge')}>
-            前往知识库
-          </button>
-          <button type="button" className="ghost-button" onClick={() => onNavigate('chat')}>
-            开始 AI 对话
-          </button>
-        </div>
-      </section>
-    </div>
-  );
-}
 
 function toMessage(message) {
   return {
@@ -255,6 +232,8 @@ function App() {
   const abortRef = useRef(null);
   const endRef = useRef(null);
   const uploadInputRef = useRef(null);
+  // 首页提问的一次性内存交接槽：进入 /chat 后立即消费并清空，绝不写进 URL。
+  const pendingChatLaunch = useRef(null);
   // Read once: after the first load the URL follows state, not the other way.
   const restoreTargetRef = useRef(readLocation());
   // Mirror of the page counters, read by in-flight refreshes to detect that the
@@ -353,6 +332,8 @@ function App() {
         setModelCatalog(null);
         setManualProvider(null);
         setSummaryDirty(false);
+        // 交接槽属于上一个会话，登出或过期时必须丢弃，避免串到下一个账号。
+        pendingChatLaunch.current = null;
         setView('home');
         if (reason === 'expired') {
           // 保留地址栏的深链，登录成功后据此跳回；不把登录页写进历史。
@@ -530,9 +511,14 @@ function App() {
     [applyConversations]
   );
 
-  const send = async (rawText) => {
+  const send = async (rawText, launch = {}) => {
     const question = rawText.trim();
     if (!question || streaming) return;
+    // 首页交接槽可以覆盖本次请求的作用域与模型；普通发送沿用当前会话状态。
+    const conversationId =
+      launch.conversationId !== undefined ? launch.conversationId : activeConversationId;
+    const documentId = launch.documentId !== undefined ? launch.documentId : activeDocumentId;
+    const provider = launch.provider !== undefined ? launch.provider : selectedProvider;
 
     setError(null);
     setInput('');
@@ -559,9 +545,9 @@ function App() {
     try {
       await streamAnswer({
         message: question,
-        conversationId: activeConversationId,
-        documentId: activeDocumentId,
-        provider: selectedProvider,
+        conversationId,
+        documentId,
+        provider,
         signal: controller.signal,
         onEvent: (event, data) => {
           if (!data) return;
@@ -616,6 +602,25 @@ function App() {
     }
   };
 
+  // 交接槽只可能是「刚点完首页提问」这一种情况；读取后立即置空，
+  // 因此刷新、StrictMode 双挂载和后续重渲染都不会重复发起请求。
+  const sendRef = useRef(null);
+  sendRef.current = send;
+
+  useEffect(() => {
+    if (!accessToken || view !== 'chat') return;
+    const launch = pendingChatLaunch.current;
+    if (!launch) return;
+    pendingChatLaunch.current = null;
+    if (sendRef.current) {
+      sendRef.current(launch.message, {
+        conversationId: null,
+        documentId: launch.documentId ?? null,
+        provider: launch.provider ?? null,
+      });
+    }
+  }, [accessToken, view]);
+
   const cancel = () => {
     if (abortRef.current) abortRef.current.abort();
   };
@@ -658,6 +663,60 @@ function App() {
     setSidebarDrawerOpen(false);
     setError(null);
     setView('chat');
+  };
+
+  // 首页提问：先清空会话态，把一次性载荷放进交接槽，再切到全库对话。
+  const handleHomeLaunchChat = (launch) => {
+    pendingChatLaunch.current = {
+      message: launch.message,
+      documentId: null,
+      provider: launch.provider ?? null,
+    };
+    setMessages([]);
+    setActiveConversationId(null);
+    setActiveDocumentId(null);
+    setReaderDocumentId(null);
+    setReaderOpen(false);
+    setSidebarDrawerOpen(false);
+    setPendingQuote(null);
+    setCitationTarget(null);
+    setError(null);
+    setRouteNotice('');
+    setView('chat');
+    pushLocation(buildChatUrl({}));
+  };
+
+  const handleHomeOpenChat = (documentId) => {
+    setActiveDocumentId(documentId);
+    setActiveConversationId(null);
+    setReaderDocumentId(documentId);
+    setReaderOpen(true);
+    setMessages([]);
+    setSidebarDrawerOpen(false);
+    setPendingQuote(null);
+    setCitationTarget(null);
+    setError(null);
+    setRouteNotice('');
+    setView('chat');
+    pushLocation(buildChatUrl({ documentId }));
+  };
+
+  const handleHomeOpenSummary = (documentId) => {
+    setActiveDocumentId(documentId);
+    setError(null);
+    setRouteNotice('');
+    setView('summary');
+    pushLocation(buildViewUrl('summary', { documentId }));
+  };
+
+  const handleHomeOpenQuiz = (documentId) => {
+    setActiveDocumentId(documentId);
+    setQuizAttemptId(null);
+    setQuizFilter(null);
+    setError(null);
+    setRouteNotice('');
+    setView('quiz');
+    pushLocation(buildViewUrl('quiz', { documentId }));
   };
 
   const openConversation = useCallback(
@@ -743,16 +802,20 @@ function App() {
         const nextFilter = options.filter ?? null;
         setQuizAttemptId(nextAttemptId);
         setQuizFilter(nextFilter);
-        url = buildViewUrl('quiz', {
-          attemptId: nextAttemptId,
-          filter: nextFilter,
-          documentId: nextAttemptId ? null : activeDocumentId,
-        });
+        url =
+          options.url ||
+          buildViewUrl('quiz', {
+            attemptId: nextAttemptId,
+            filter: nextFilter,
+            documentId: nextAttemptId ? null : activeDocumentId,
+          });
       } else {
-        url = buildViewUrl(nextView, {
-          documentId: activeDocumentId,
-          conversationId: activeConversationId,
-        });
+        url =
+          options.url ||
+          buildViewUrl(nextView, {
+            documentId: activeDocumentId,
+            conversationId: activeConversationId,
+          });
       }
 
       setView(nextView);
@@ -1205,7 +1268,13 @@ function App() {
               onNavigate={navigate}
             />
           ) : view === 'home' ? (
-            <HomePlaceholder onNavigate={navigate} />
+            <HomeView
+              onLaunchChat={handleHomeLaunchChat}
+              onNavigate={navigate}
+              onOpenChat={handleHomeOpenChat}
+              onOpenSummary={handleHomeOpenSummary}
+              onOpenQuiz={handleHomeOpenQuiz}
+            />
           ) : view === 'summary' ? (
             <SummaryView
               initialDocumentId={activeDocumentId}

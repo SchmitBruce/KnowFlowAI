@@ -351,7 +351,7 @@ describe('QuizView 学习主页', () => {
     expect(await screen.findByText('【单选题】')).toBeInTheDocument();
   });
 
-  it('单活跃作业务必确认后放弃并重试出题', async () => {
+  it('单活跃作答经确认后放弃并重试出题', async () => {
     listQuizzes.mockResolvedValue({ quizzes: [], total: 0 });
     getQuizStats.mockResolvedValue(EMPTY_STATS);
     getQuizAttempt.mockResolvedValue(IN_PROGRESS);

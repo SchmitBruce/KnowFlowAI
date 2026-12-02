@@ -1614,10 +1614,11 @@ function QuizView({
       setAttemptError('');
       setFilter(nextFilter);
       filterRef.current = nextFilter;
+      // Write the URL locally so the deep link is correct even when the host
+      // shell keeps its own router state; onNavigate then syncs App.
+      pushLocation(buildViewUrl('quiz', { attemptId: nextAttemptId, filter: nextFilter }));
       if (onNavigate) {
         onNavigate('quiz', { attemptId: nextAttemptId, filter: nextFilter });
-      } else {
-        pushLocation(buildViewUrl('quiz', { attemptId: nextAttemptId, filter: nextFilter }));
       }
     },
     [onNavigate]
@@ -1632,10 +1633,9 @@ function QuizView({
       setAttemptError('');
       setFilter(null);
       filterRef.current = null;
+      replaceLocation(buildViewUrl('quiz'));
       if (onNavigate) {
         onNavigate('quiz', { replace: true });
-      } else {
-        replaceLocation(buildViewUrl('quiz'));
       }
     },
     [onNavigate]
@@ -1644,12 +1644,11 @@ function QuizView({
   const syncAttemptUrl = useCallback(
     (nextFilter, { replace = false } = {}) => {
       if (!activeAttemptId) return;
+      const url = buildViewUrl('quiz', { attemptId: activeAttemptId, filter: nextFilter });
+      if (replace) replaceLocation(url);
+      else pushLocation(url);
       if (onNavigate) {
         onNavigate('quiz', { attemptId: activeAttemptId, filter: nextFilter, replace });
-      } else {
-        const url = buildViewUrl('quiz', { attemptId: activeAttemptId, filter: nextFilter });
-        if (replace) replaceLocation(url);
-        else pushLocation(url);
       }
     },
     [activeAttemptId, onNavigate]
@@ -1744,10 +1743,9 @@ function QuizView({
       setAttemptLoading(false);
       setFilter(null);
       filterRef.current = null;
+      replaceLocation(buildViewUrl('quiz', { attemptId: completed.id }));
       if (onNavigate) {
         onNavigate('quiz', { attemptId: completed.id, filter: null, replace: true });
-      } else {
-        replaceLocation(buildViewUrl('quiz', { attemptId: completed.id }));
       }
     },
     [onNavigate]

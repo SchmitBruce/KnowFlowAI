@@ -39,6 +39,11 @@ export async function getDocumentStats() {
   return response.data;
 }
 
+export async function getWorkspaceOverview() {
+  const response = await api.get(apiUrl('/api/workspace/overview'));
+  return response.data;
+}
+
 export async function getDocumentPreview(documentId, { mode } = {}) {
   // Reader mode asks the backend for every page without the preview character
   // cap; the default call stays argument-free for the existing preview drawer.

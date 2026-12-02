@@ -58,6 +58,19 @@ jest.mock('./data', () => ({
   abandonQuizAttempt: jest.fn(),
   startQuizAttempt: jest.fn(),
   deleteQuiz: jest.fn(),
+  getWorkspaceOverview: jest.fn().mockResolvedValue({
+    metrics: {
+      document_total: 0,
+      document_ready: 0,
+      conversation_total: 0,
+      summarized_total: 0,
+      completed_quiz_count: 0,
+      completed_attempt_count: 0,
+    },
+    health: { total: 0, ready: 0, processing: 0, failed: 0, health_percent: null },
+    recent_documents: [],
+    review_attempts: [],
+  }),
 }));
 
 const DOCUMENT = {
@@ -284,8 +297,9 @@ describe('App URL routing', () => {
     await renderApp();
 
     expect(
-      await screen.findByRole('heading', { name: '向你的知识库提问，从这里开始' })
+      await screen.findByRole('heading', { name: '工作空间首页' })
     ).toBeInTheDocument();
+    expect(await screen.findByText('向你的知识库提问')).toBeInTheDocument();
     expect(screen.queryByRole('textbox', { name: '消息' })).toBeNull();
   });
 

@@ -1,5 +1,29 @@
 import React from 'react';
 
+// 首页在挂载后读取工作空间概览；静态渲染不会执行副作用，这里仍显式打桩，
+// 保证用例不依赖真实网络，也不会在升级为客户端渲染时意外发出请求。
+jest.mock('./data', () => {
+  const actual = jest.requireActual('./data');
+  return {
+    ...actual,
+    getWorkspaceOverview: jest.fn(() =>
+      Promise.resolve({
+        metrics: {
+          document_total: 0,
+          document_ready: 0,
+          conversation_total: 0,
+          summarized_total: 0,
+          completed_quiz_count: 0,
+          completed_attempt_count: 0,
+        },
+        health: { total: 0, ready: 0, processing: 0, failed: 0, health_percent: null },
+        recent_documents: [],
+        review_attempts: [],
+      })
+    ),
+  };
+});
+
 // The app decides between the auth screen and the workspace during render, so a
 // static render is enough to prove the two branches are wired together.
 // App and the renderer are re-required together so both share one React copy.
