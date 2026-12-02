@@ -186,11 +186,17 @@ class FakeVectorCollection:
 def _keyword_processor(collection: FakeVectorCollection) -> DocumentProcessor:
     # No API keys and no local model, so get_embedding() returns zeros — the
     # exact configuration that previously ranked by reverse insertion order.
-    return DocumentProcessor(
+    processor = DocumentProcessor(
         settings=Settings(_env_file=None),
         client=object(),
         collection=collection,
     )
+    # CI installs sentence-transformers, so mark the lazy loader as finished
+    # with no model to stop it from loading real embeddings and breaking the
+    # zero-vector premise of these tests.
+    processor._local_embedding_initialized = True
+    processor._local_embedding_model = None
+    return processor
 
 
 def _deck_metadata(index: int, page: int) -> dict[str, Any]:
