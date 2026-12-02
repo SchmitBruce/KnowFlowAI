@@ -8,6 +8,7 @@ an index job, so ``status`` is the only queue state the system stores.
 from __future__ import annotations
 
 import json
+import re
 import uuid
 from datetime import UTC, datetime
 from pathlib import Path
@@ -17,6 +18,58 @@ from sqlalchemy import DateTime, ForeignKey, Integer, String, Text
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.db.database import Base
+
+# Markdown syntax characters stripped from the summary excerpt. The excerpt is
+# a one-line preview for list rows, not a rendering surface.
+_MARKDOWN_MARKERS = re.compile(r"[#>*_`~\-\[\]()!|]")
+SUMMARY_EXCERPT_LENGTH = 120
+
+
+def parse_tags_json(raw: str | None) -> list[str]:
+    """Decode ``tags_json`` tolerating legacy rows and malformed values."""
+    if not raw:
+        return []
+    try:
+        decoded = json.loads(raw)
+    except (TypeError, ValueError):
+        return []
+    if not isinstance(decoded, list):
+        return []
+    return [item for item in decoded if isinstance(item, str)]
+
+
+def parse_insights_json(raw: str | None) -> list[dict[str, Any]]:
+    """Decode ``key_insights_json`` into ``{"text", "page"}`` objects."""
+    if not raw:
+        return []
+    try:
+        decoded = json.loads(raw)
+    except (TypeError, ValueError):
+        return []
+    if not isinstance(decoded, list):
+        return []
+    insights: list[dict[str, Any]] = []
+    for item in decoded:
+        if not isinstance(item, dict):
+            continue
+        text = item.get("text")
+        if not isinstance(text, str) or not text.strip():
+            continue
+        page = item.get("page")
+        insights.append({"text": text, "page": page if isinstance(page, int) else None})
+    return insights
+
+
+def build_summary_excerpt(full_summary: str | None) -> str | None:
+    """Collapse a saved summary into a 120-character, marker-free excerpt."""
+    if not full_summary:
+        return None
+    text = _MARKDOWN_MARKERS.sub(" ", full_summary)
+    text = " ".join(text.split())
+    if not text:
+        return None
+    return text[:SUMMARY_EXCERPT_LENGTH]
+
 
 DocumentStatus = Literal["processing", "ready", "failed"]
 ChatRole = Literal["user", "assistant"]
@@ -79,6 +132,15 @@ class Document(Base):
     status: Mapped[str] = mapped_column(String(16), default="processing", nullable=False)
     error_message: Mapped[str | None] = mapped_column(Text, nullable=True)
     summary: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # T2 knowledge-base metadata: one optional category plus a JSON tag array.
+    category: Mapped[str | None] = mapped_column(String(24), nullable=True, index=True)
+    tags_json: Mapped[str] = mapped_column(Text, default="[]", nullable=False)
+    # Persisted document summary (T5 writes these; T2 only exposes them).
+    full_summary: Mapped[str | None] = mapped_column(Text, nullable=True)
+    key_insights_json: Mapped[str | None] = mapped_column(Text, nullable=True)
+    summary_updated_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=utc_now, nullable=False
     )
@@ -103,6 +165,13 @@ class Document(Base):
             "chunk_count": self.chunk_count,
             "error_message": self.error_message,
             "summary": self.summary,
+            "category": self.category,
+            "tags": parse_tags_json(self.tags_json),
+            "has_summary": bool(self.full_summary and self.full_summary.strip()),
+            "summary_excerpt": build_summary_excerpt(self.full_summary),
+            "full_summary": self.full_summary,
+            "key_insights": parse_insights_json(self.key_insights_json),
+            "summary_updated_at": self.summary_updated_at,
             "created_at": self.created_at,
             "updated_at": self.updated_at,
         }

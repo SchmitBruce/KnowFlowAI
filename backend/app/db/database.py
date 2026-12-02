@@ -24,7 +24,30 @@ _SCHEMA_COLUMNS: dict[str, tuple[tuple[str, str], ...]] = {
         ("token_version", "INTEGER NOT NULL DEFAULT 0"),
         ("preferred_llm_provider", "VARCHAR(32)"),
     ),
+    "documents": (
+        ("category", "VARCHAR(24)"),
+        ("tags_json", "TEXT NOT NULL DEFAULT '[]'"),
+        ("full_summary", "TEXT"),
+        ("key_insights_json", "TEXT"),
+        ("summary_updated_at", "TIMESTAMP"),
+    ),
 }
+
+# Portable indexes the model declares. ``create_all`` only builds them for new
+# tables, so an upgraded database needs these idempotent statements too.
+_SCHEMA_INDEXES: tuple[tuple[str, str], ...] = (
+    (
+        "documents",
+        'CREATE INDEX IF NOT EXISTS "ix_documents_category" ON "documents" (category)',
+    ),
+)
+
+# T2: carry the legacy single ``summary`` column into ``full_summary`` once, so
+# older rows keep showing a saved summary after the metadata upgrade.
+_DOCUMENTS_SUMMARY_BACKFILL = (
+    "UPDATE documents SET full_summary = summary "
+    "WHERE full_summary IS NULL AND summary IS NOT NULL AND TRIM(summary) != ''"
+)
 
 
 class Base(DeclarativeBase):
@@ -58,13 +81,23 @@ def _ensure_schema_columns(engine: Engine) -> None:
             continue
         present = {column["name"] for column in inspector.get_columns(table)}
         missing = [(name, ddl) for name, ddl in columns if name not in present]
-        if not missing:
-            continue
-        with engine.begin() as connection:
-            for name, ddl in missing:
-                connection.execute(
-                    text(f'ALTER TABLE "{table}" ADD COLUMN "{name}" {ddl}')
-                )
+        if missing:
+            with engine.begin() as connection:
+                for name, ddl in missing:
+                    connection.execute(
+                        text(f'ALTER TABLE "{table}" ADD COLUMN "{name}" {ddl}')
+                    )
+        if table == "documents" and (
+            "full_summary" in present or any(name == "full_summary" for name, _ in missing)
+        ):
+            # Runs on every start; the WHERE clause makes it a no-op afterwards.
+            with engine.begin() as connection:
+                connection.execute(text(_DOCUMENTS_SUMMARY_BACKFILL))
+
+    for table, statement in _SCHEMA_INDEXES:
+        if table in existing_tables:
+            with engine.begin() as connection:
+                connection.execute(text(statement))
 
 
 class Database:

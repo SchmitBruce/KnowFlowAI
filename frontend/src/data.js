@@ -1,15 +1,36 @@
-import { api } from './auth';
+import { api, buildAuthHeader, clearSession, getAccessToken } from './auth';
 import { apiUrl } from './config';
 
-export async function listDocuments({ page = 1, pageSize = 50, query = '', fileType = '' } = {}) {
-  const response = await api.get(apiUrl('/api/documents'), {
-    params: {
-      page,
-      page_size: pageSize,
-      ...(query ? { q: query } : {}),
-      ...(fileType ? { file_type: fileType } : {}),
-    },
-  });
+export async function listDocuments({
+  page = 1,
+  pageSize = 20,
+  query = '',
+  fileType = '',
+  category = '',
+  uncategorized = false,
+  tags = [],
+  status = '',
+  hasSummary = null,
+} = {}) {
+  // URLSearchParams keeps the multi-value tags contract intact: every tag is
+  // appended under the same key so the server receives an AND list.
+  const params = new URLSearchParams();
+  params.set('page', String(page));
+  params.set('page_size', String(pageSize));
+  if (query) params.set('q', query);
+  if (fileType) params.set('file_type', fileType);
+  if (uncategorized) {
+    params.set('uncategorized', 'true');
+  } else if (category) {
+    params.set('category', category);
+  }
+  if (Array.isArray(tags)) {
+    tags.filter(Boolean).forEach((tag) => params.append('tags', tag));
+  }
+  if (status) params.set('status', status);
+  if (hasSummary === true) params.set('has_summary', 'true');
+  else if (hasSummary === false) params.set('has_summary', 'false');
+  const response = await api.get(apiUrl('/api/documents'), { params });
   return response.data;
 }
 
@@ -48,6 +69,63 @@ export async function deleteDocument(documentId) {
 export async function reindexDocument(documentId) {
   const response = await api.post(apiUrl(`/api/documents/${documentId}/reindex`));
   return response.data;
+}
+
+export async function updateDocumentMetadata(documentId, { category, tags } = {}) {
+  // Only send the fields the caller passed: an undefined category must not
+  // clear a value the user did not touch (the backend keys off provided fields).
+  const payload = {};
+  if (category !== undefined) payload.category = category;
+  if (tags !== undefined) payload.tags = tags;
+  const response = await api.patch(apiUrl(`/api/documents/${documentId}`), payload);
+  return response.data;
+}
+
+export async function renameDocumentCategory(oldName, newName) {
+  const response = await api.post(apiUrl('/api/documents/categories/rename'), {
+    old_name: oldName,
+    new_name: newName,
+  });
+  return response.data;
+}
+
+/**
+ * Download the stored original file through the authenticated file endpoint.
+ *
+ * A Blob round-trip (instead of a plain link) is required because the endpoint
+ * is Bearer-protected: a raw <a href> would load without the Authorization
+ * header and 401. The temporary object URL is revoked on every exit path.
+ */
+export async function downloadDocumentFile(documentId, filename) {
+  const response = await fetch(apiUrl(`/api/documents/${documentId}/file?download=1`), {
+    headers: buildAuthHeader(getAccessToken()),
+  });
+  if (response.status === 401) {
+    clearSession('expired');
+    throw new Error('登录状态已过期，请重新登录。');
+  }
+  if (!response.ok) {
+    let detail = '';
+    try {
+      const body = await response.json();
+      if (body && typeof body.detail === 'string') detail = body.detail;
+    } catch (error) {
+      detail = '';
+    }
+    throw new Error(detail || `下载失败（${response.status}）。`);
+  }
+  const blob = await response.blob();
+  const objectUrl = URL.createObjectURL(blob);
+  try {
+    const link = document.createElement('a');
+    link.href = objectUrl;
+    link.download = filename;
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+  } finally {
+    URL.revokeObjectURL(objectUrl);
+  }
 }
 
 export async function listConversations({ limit = 50, offset = 0 } = {}) {

@@ -7,15 +7,17 @@ never leaves a deleted row pointing at orphaned data.
 
 from __future__ import annotations
 
+import json
 import logging
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
-from sqlalchemy import func, select
+from sqlalchemy import and_, func, or_, select, update
 from sqlalchemy.orm import Session
 
-from app.db.models import Document
+from app.db.models import Document, parse_tags_json, utc_now
 from app.parsers.base import DocumentParseError
 from app.services.document_processor import get_document_processor
 
@@ -23,6 +25,52 @@ logger = logging.getLogger(__name__)
 
 GENERIC_INDEX_ERROR = "索引失败，请查看服务端日志了解详情。"
 SUPPORTED_FILE_TYPES = ("pdf", "docx", "pptx")
+
+CATEGORY_MAX_LENGTH = 24
+TAG_MAX_LENGTH = 24
+MAX_TAGS_PER_DOCUMENT = 10
+# Sentinel used by the list endpoint to mean "documents with no category".
+UNCATEGORIZED = "__uncategorized__"
+
+
+def normalize_category(value: str | None) -> str | None:
+    """Trim a category name; whitespace-only becomes ``None`` (未分类)."""
+    if value is None:
+        return None
+    cleaned = value.strip()
+    if not cleaned:
+        return None
+    if len(cleaned) > CATEGORY_MAX_LENGTH:
+        raise ValueError(f"分类名称不能超过 {CATEGORY_MAX_LENGTH} 个字符。")
+    return cleaned
+
+
+def normalize_tags(tags: Iterable[str] | None) -> list[str]:
+    """Trim tags, drop blanks, de-duplicate case-insensitively (keep first casing)."""
+    if tags is None:
+        return []
+    normalized: list[str] = []
+    seen: set[str] = set()
+    for raw in tags:
+        tag = (raw or "").strip()
+        if not tag:
+            continue
+        if len(tag) > TAG_MAX_LENGTH:
+            raise ValueError(f"单个标签不能超过 {TAG_MAX_LENGTH} 个字符。")
+        key = tag.casefold()
+        if key in seen:
+            continue
+        seen.add(key)
+        normalized.append(tag)
+    if len(normalized) > MAX_TAGS_PER_DOCUMENT:
+        raise ValueError(f"单文档最多 {MAX_TAGS_PER_DOCUMENT} 个标签。")
+    return normalized
+
+
+def _document_has_tags(document: Document, wanted: set[str]) -> bool:
+    """Multi-tag filter is an AND over case-insensitive tag names."""
+    present = {tag.casefold() for tag in parse_tags_json(document.tags_json)}
+    return wanted.issubset(present)
 
 
 @dataclass(frozen=True)
@@ -37,6 +85,9 @@ class DocumentStats:
     total_pages: int = 0
     total_chunks: int = 0
     by_type: dict[str, int] = field(default_factory=dict)
+    summarized: int = 0
+    categories: list[tuple[str, int]] = field(default_factory=list)
+    tags: list[tuple[str, int]] = field(default_factory=list)
 
 
 class DocumentNotFoundError(LookupError):
@@ -92,32 +143,78 @@ class DocumentService:
         page_size: int = 20,
         query: str | None = None,
         file_type: str | None = None,
+        category: str | None = None,
+        uncategorized: bool = False,
+        tags: list[str] | None = None,
+        status: str | None = None,
+        has_summary: bool | None = None,
     ) -> tuple[list[Document], int]:
         """Return one page of the owner's documents, newest first.
 
-        ``query`` matches the original filename case-insensitively and
-        ``file_type`` narrows the list to one format; both feed the knowledge
-        base search, so the count and the page always describe the same filter.
+        Every supplied filter is combined with AND. ``query`` matches the
+        filename, category, tags and saved summary/insights case-insensitively.
+        Tag filtering runs in Python because ``tags_json`` is an opaque text
+        column; it is an AND over every selected tag (case-insensitive).
         """
         conditions = [Document.owner_id == owner_id]
         if query and query.strip():
+            term = query.strip()
             conditions.append(
-                Document.original_filename.icontains(query.strip(), autoescape=True)
+                or_(
+                    Document.original_filename.icontains(term, autoescape=True),
+                    Document.category.icontains(term, autoescape=True),
+                    Document.tags_json.icontains(term, autoescape=True),
+                    Document.full_summary.icontains(term, autoescape=True),
+                    Document.key_insights_json.icontains(term, autoescape=True),
+                )
             )
         if file_type in SUPPORTED_FILE_TYPES:
             conditions.append(
                 func.lower(Document.original_filename).like(f"%.{file_type.lower()}")
             )
+        if uncategorized or category == UNCATEGORIZED:
+            conditions.append(Document.category.is_(None))
+        elif category is not None:
+            normalized_category = normalize_category(category)
+            if normalized_category is not None:
+                conditions.append(Document.category == normalized_category)
+        if status is not None:
+            conditions.append(Document.status == status)
+        if has_summary is True:
+            conditions.append(
+                and_(
+                    Document.full_summary.is_not(None),
+                    func.trim(Document.full_summary) != "",
+                )
+            )
+        elif has_summary is False:
+            conditions.append(
+                or_(
+                    Document.full_summary.is_(None),
+                    func.trim(Document.full_summary) == "",
+                )
+            )
 
-        total_statement = select(func.count()).select_from(Document).where(*conditions)
-        total = self.session.scalar(total_statement) or 0
-        statement = (
+        wanted_tags = {tag.casefold() for tag in normalize_tags(tags)}
+        ordered = (
             select(Document)
             .where(*conditions)
             .order_by(Document.created_at.desc(), Document.id.desc())
-            .offset((page - 1) * page_size)
-            .limit(page_size)
         )
+        if wanted_tags:
+            # Pagination after filtering keeps the total consistent with the page.
+            filtered = [
+                document
+                for document in self.session.scalars(ordered)
+                if _document_has_tags(document, wanted_tags)
+            ]
+            total = len(filtered)
+            start = (page - 1) * page_size
+            return filtered[start : start + page_size], total
+
+        total_statement = select(func.count()).select_from(Document).where(*conditions)
+        total = self.session.scalar(total_statement) or 0
+        statement = ordered.offset((page - 1) * page_size).limit(page_size)
         return list(self.session.scalars(statement)), total
 
     def document_stats(self, *, owner_id: str) -> DocumentStats:
@@ -134,13 +231,19 @@ class DocumentService:
                 Document.page_count,
                 Document.chunk_count,
                 Document.original_filename,
+                Document.category,
+                Document.tags_json,
+                Document.full_summary,
             ).where(Document.owner_id == owner_id)
         ).all()
 
         by_type: dict[str, int] = {}
-        ready = processing = failed = 0
+        category_counts: dict[str, int] = {}
+        # key -> (display name, count); case-insensitive grouping keeps first casing.
+        tag_counts: dict[str, tuple[str, int]] = {}
+        ready = processing = failed = summarized = 0
         total_size = total_pages = total_chunks = 0
-        for status, size, pages, chunks, filename in rows:
+        for status, size, pages, chunks, filename, category, tags_json, full_summary in rows:
             if status == "ready":
                 ready += 1
             elif status == "processing":
@@ -153,6 +256,21 @@ class DocumentService:
             suffix = Path(filename).suffix.lstrip(".").lower()
             if suffix:
                 by_type[suffix] = by_type.get(suffix, 0) + 1
+            if category:
+                category_counts[category] = category_counts.get(category, 0) + 1
+            if full_summary and full_summary.strip():
+                summarized += 1
+            for tag in parse_tags_json(tags_json):
+                key = tag.casefold()
+                display, count = tag_counts.get(key, (tag, 0))
+                tag_counts[key] = (display, count + 1)
+
+        categories = sorted(
+            category_counts.items(), key=lambda item: (-item[1], item[0].casefold())
+        )
+        tags = sorted(
+            tag_counts.values(), key=lambda item: (-item[1], item[0].casefold())
+        )
 
         return DocumentStats(
             total=len(rows),
@@ -163,6 +281,9 @@ class DocumentService:
             total_pages=total_pages,
             total_chunks=total_chunks,
             by_type=by_type,
+            summarized=summarized,
+            categories=categories,
+            tags=tags,
         )
 
     def get_document(self, document_id: str, *, owner_id: str) -> Document:
@@ -174,6 +295,50 @@ class DocumentService:
         if document is None:
             raise DocumentNotFoundError(document_id)
         return document
+
+    def update_metadata(
+        self,
+        owner_id: str,
+        document_id: str,
+        *,
+        category: str | None = None,
+        tags: list[str] | None = None,
+        set_category: bool | None = None,
+        set_tags: bool | None = None,
+    ) -> Document:
+        """Update category/tags; a field is written only when the caller sent it.
+
+        ``set_category``/``set_tags`` are tri-state: ``None`` infers intent from
+        whether a value was supplied, so direct service calls write both while
+        the router can still clear a field by sending an explicit empty value.
+        """
+        document = self.get_document(document_id, owner_id=owner_id)
+        write_category = set_category if set_category is not None else category is not None
+        write_tags = set_tags if set_tags is not None else tags is not None
+        if write_category:
+            document.category = normalize_category(category)
+        if write_tags:
+            document.tags_json = json.dumps(normalize_tags(tags), ensure_ascii=False)
+        if write_category or write_tags:
+            document.updated_at = utc_now()
+        self.session.commit()
+        self.session.refresh(document)
+        return document
+
+    def rename_category(self, owner_id: str, *, old_name: str, new_name: str) -> int:
+        """Rename one category for every owned document, merging on collision."""
+        old_category = normalize_category(old_name)
+        new_category = normalize_category(new_name)
+        if old_category is None or new_category is None:
+            raise ValueError("分类名称不能为空。")
+        result = self.session.execute(
+            update(Document)
+            .where(Document.owner_id == owner_id, Document.category == old_category)
+            .values(category=new_category, updated_at=utc_now())
+        )
+        self.session.commit()
+        # DML returns a CursorResult at runtime; the generic Result stub omits it.
+        return int(cast(Any, result).rowcount or 0)
 
     def mark_failed(self, document: Document, message: str) -> Document:
         document.status = "failed"

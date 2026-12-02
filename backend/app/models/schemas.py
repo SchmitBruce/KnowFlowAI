@@ -149,6 +149,23 @@ class UploadResponse(BaseModel):
     status: str = "processing"
 
 
+class KeyInsightItem(BaseModel):
+    """One editable insight extracted from a saved document summary."""
+
+    text: str
+    page: int | None = None
+
+
+class CategoryCount(BaseModel):
+    name: str
+    count: int
+
+
+class TagCount(BaseModel):
+    name: str
+    count: int
+
+
 class DocumentResponse(BaseModel):
     id: str
     filename: str
@@ -159,8 +176,31 @@ class DocumentResponse(BaseModel):
     chunk_count: int
     error_message: str | None = None
     summary: str | None = None
+    category: str | None = None
+    tags: list[str] = Field(default_factory=list)
+    has_summary: bool = False
+    summary_excerpt: str | None = None
+    full_summary: str | None = None
+    key_insights: list[KeyInsightItem] = Field(default_factory=list)
+    summary_updated_at: datetime | None = None
     created_at: datetime
     updated_at: datetime
+
+
+class DocumentUpdateRequest(BaseModel):
+    """PATCH payload for knowledge-base metadata; ``None`` clears a field."""
+
+    category: str | None = None
+    tags: list[str] | None = None
+
+
+class CategoryRenameRequest(BaseModel):
+    old_name: str = Field(..., min_length=1, max_length=24)
+    new_name: str = Field(..., min_length=1, max_length=24)
+
+
+class CategoryRenameResponse(BaseModel):
+    updated_count: int
 
 
 class DocumentListResponse(BaseModel):
@@ -181,6 +221,9 @@ class DocumentStatsResponse(BaseModel):
     total_pages: int = 0
     total_chunks: int = 0
     by_type: dict[str, int] = Field(default_factory=dict)
+    summarized: int = 0
+    categories: list[CategoryCount] = Field(default_factory=list)
+    tags: list[TagCount] = Field(default_factory=list)
 
 
 class DocumentPreviewPage(BaseModel):

@@ -43,6 +43,8 @@ app.add_middleware(
     allow_credentials=settings.cors_allow_credentials,
     allow_methods=["*"],
     allow_headers=["*"],
+    # The reader streams the original file and needs to read byte ranges.
+    expose_headers=["Accept-Ranges", "Content-Range", "Content-Length"],
 )
 
 app.include_router(chat.router, prefix="/api/chat", tags=["chat"])

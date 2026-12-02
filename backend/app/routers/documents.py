@@ -5,6 +5,7 @@ from typing import Literal
 from uuid import uuid4
 
 from fastapi import APIRouter, Depends, File, HTTPException, Query, Response, UploadFile
+from fastapi.responses import FileResponse
 from sqlalchemy.orm import Session
 
 from app.core.config import Settings, get_settings
@@ -13,11 +14,16 @@ from app.core.rate_limit import enforce_rate_limit
 from app.db.database import get_db
 from app.db.models import Document, User
 from app.models.schemas import (
+    CategoryCount,
+    CategoryRenameRequest,
+    CategoryRenameResponse,
     DocumentListResponse,
     DocumentPreviewPage,
     DocumentPreviewResponse,
     DocumentResponse,
     DocumentStatsResponse,
+    DocumentUpdateRequest,
+    TagCount,
     UploadResponse,
 )
 from app.parsers.base import (
@@ -236,17 +242,30 @@ def list_documents(
     page_size: int = Query(default=20, ge=1, le=100),
     q: str | None = Query(default=None, max_length=200),
     file_type: Literal["pdf", "docx", "pptx"] | None = None,
+    category: str | None = Query(default=None, max_length=24),
+    uncategorized: bool = False,
+    tags: list[str] | None = Query(default=None),
+    status: Literal["ready", "processing", "failed"] | None = None,
+    has_summary: bool | None = None,
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ) -> DocumentListResponse:
     """Return the owner's documents, newest first, optionally filtered."""
-    documents, total = DocumentService(db).list_documents(
-        owner_id=current_user.id,
-        page=page,
-        page_size=page_size,
-        query=q,
-        file_type=file_type,
-    )
+    try:
+        documents, total = DocumentService(db).list_documents(
+            owner_id=current_user.id,
+            page=page,
+            page_size=page_size,
+            query=q,
+            file_type=file_type,
+            category=category,
+            uncategorized=uncategorized,
+            tags=tags,
+            status=status,
+            has_summary=has_summary,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from None
     return DocumentListResponse(
         documents=[_to_response(document) for document in documents],
         total=total,
@@ -271,6 +290,9 @@ def document_stats(
         total_pages=stats.total_pages,
         total_chunks=stats.total_chunks,
         by_type=stats.by_type,
+        summarized=stats.summarized,
+        categories=[CategoryCount(name=name, count=count) for name, count in stats.categories],
+        tags=[TagCount(name=name, count=count) for name, count in stats.tags],
     )
 
 
@@ -287,6 +309,11 @@ def list_documents_legacy(
         page_size=page_size,
         q=None,
         file_type=None,
+        category=None,
+        uncategorized=False,
+        tags=None,
+        status=None,
+        has_summary=None,
         db=db,
         current_user=current_user,
     )
@@ -303,6 +330,83 @@ def get_document(
         return _to_response(document)
     except DocumentNotFoundError:
         raise HTTPException(status_code=404, detail=DOCUMENT_NOT_FOUND_DETAIL) from None
+
+
+@router.patch("/{document_id}", response_model=DocumentResponse)
+def update_document_metadata(
+    document_id: str,
+    payload: DocumentUpdateRequest,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> DocumentResponse:
+    """Update the editable category/tags of one document.
+
+    Only fields present in the body are written, so a PATCH that changes tags
+    does not silently clear the category.
+    """
+    provided = payload.model_fields_set
+    try:
+        document = DocumentService(db).update_metadata(
+            current_user.id,
+            document_id,
+            category=payload.category,
+            tags=payload.tags,
+            set_category="category" in provided,
+            set_tags="tags" in provided,
+        )
+    except DocumentNotFoundError:
+        raise HTTPException(status_code=404, detail=DOCUMENT_NOT_FOUND_DETAIL) from None
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from None
+    return _to_response(document)
+
+
+@router.post("/categories/rename", response_model=CategoryRenameResponse)
+def rename_category(
+    payload: CategoryRenameRequest,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> CategoryRenameResponse:
+    """Rename a category across the owner's documents, merging duplicates."""
+    try:
+        updated_count = DocumentService(db).rename_category(
+            current_user.id,
+            old_name=payload.old_name,
+            new_name=payload.new_name,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from None
+    return CategoryRenameResponse(updated_count=updated_count)
+
+
+@router.get("/{document_id}/file")
+def get_document_file(
+    document_id: str,
+    download: bool = False,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> FileResponse:
+    """Stream the stored original file with native Range/ETag support.
+
+    Allowed for any index status: the bytes are the user's own upload, and
+    ``nosniff`` plus an explicit inline/attachment disposition make the browser
+    treat them as a download target, not a same-origin page.
+    """
+    try:
+        document = DocumentService(db).get_document(document_id, owner_id=current_user.id)
+    except DocumentNotFoundError:
+        raise HTTPException(status_code=404, detail=DOCUMENT_NOT_FOUND_DETAIL) from None
+
+    path = Path(document.file_path)
+    if not path.is_file():
+        raise HTTPException(status_code=409, detail=DOCUMENT_FILE_MISSING_DETAIL)
+
+    return FileResponse(
+        path,
+        filename=document.original_filename,
+        content_disposition_type="attachment" if download else "inline",
+        headers={"X-Content-Type-Options": "nosniff"},
+    )
 
 
 @router.get("/{document_id}/preview", response_model=DocumentPreviewResponse)
