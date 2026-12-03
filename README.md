@@ -2,6 +2,23 @@
 
 KnowFlow AI 是一个基于 FastAPI、React、ChromaDB 以及 DeepSeek / Gemini / OpenAI 构建的全栈智能文档问答与学习工作台，具备异步文档解析索引、页级溯源流式问答、知识库管理与智能测验等核心能力。
 
+## 核心产品界面
+
+### 1. 工作空间首页枢纽
+![工作空间首页](docs/screenshots/home.png)
+
+### 2. 知识库管理（分类、标签与原件下载）
+![知识库管理](docs/screenshots/knowledge.png)
+
+### 3. AI 对话与双栏对照阅读器
+![AI 对话与对照阅读器](docs/screenshots/chat.png)
+
+### 4. AI 文档总结与核心洞察工作台
+![AI 文档总结](docs/screenshots/summary.png)
+
+### 5. 学习测验与学习看板
+![学习测验](docs/screenshots/quiz.png)
+
 ## 当前状态
 
 - S1 页级解析、S2 文档注册表、S3 会话持久化以及 S4 认证/归属权隔离/上传安全加固均已提交。
